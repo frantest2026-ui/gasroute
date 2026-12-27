@@ -250,7 +250,20 @@ const Engine = (() => {
     const reach = all.filter(q => q.left >= 0), ok = reach.filter(q => q.open);
     return { range, ok: ok.map(q => ({ ...q, tight: q.left < reserve })), closed: reach.length - ok.length, next: all.find(q => q.open) || null };
   }
-  return { plan, nearestPetrol, rejected, range, parseHours, openFor, clock, DEFAULTS };
+  // Elige ruta según el tipo de vía. list = [{ i, min: [ida, vuelta], nat, reg, score }], con km de nacional y regional por sentido.
+  // 1) Las regionales, solo si no hay otra opción. 2) Entre las que tardan como mucho MARGIN más por sentido, la de menos doble sentido.
+  const MARGIN = 20;
+  function choose(list, goal) {
+    const min = (l, f) => Math.min(...l.map(f)), top = l => l.reduce((a, b) => b.score < a.score ? b : a);
+    if (!list.length) return null; if (goal === 'fast') return top(list).i;
+    let l = list.filter(q => q.reg <= min(list, q => q.reg) + 10);
+    if (goal !== 'highway') {
+      const best = [0, 1].map(k => min(l, q => q.min[k])), near = l.filter(q => q.min.every((m, k) => m <= best[k] + MARGIN)), sum = q => q.min[0] + q.min[1], b = min(l, sum);
+      l = near.length ? near : l.filter(q => sum(q) <= b + MARGIN);
+    }
+    const two = min(l, q => q.nat + q.reg); return top(l.filter(q => q.nat + q.reg <= two + 10)).i;
+  }
+  return { plan, choose, nearestPetrol, rejected, range, parseHours, openFor, clock, DEFAULTS };
 })();
 
 /* ===== Aplicación: mapa, servicios externos e interfaz ===== */
@@ -266,7 +279,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const COLORS = ['#0a4da3', '#b3401b', '#5b3a9e', '#176b3a'];
 
 /* --- Estado --- */
-const S = { from: null, to: null, stations: [], date: '', routes: [], sel: 0, plans: [], run: 0, broken: store.get('broken', {}) };
+const S = { from: null, to: null, stations: [], date: '', routes: [], sel: 0, plans: [], run: 0, broken: store.get('broken', {}), base: [] };
 
 /* --- Geometría --- */
 const RAD = Math.PI / 180;
@@ -303,12 +316,17 @@ const ll = p => `${p[1].toFixed(6)},${p[0].toFixed(6)}`;
 // El servidor público no siempre indica qué es autovía o peaje: se reconoce también por la matrícula de la vía.
 // Las autovías A tienen una o dos cifras. AP-1, AP-2, AP-4, AP-7 y AP-68 no se cuentan como peaje porque son gratuitas en todo o en parte.
 const FAST = /(^|[;\s])((A|AP|R)-\d{1,2}|M-(30|40|45|50))(?!\d)|autov[ií]a|autopista/i;
+const RING = /(^|[;\s])(?!N-)[A-Z]{1,2}-[234][01](?!\d)/; // rondas como VA-30, BU-30, Z-40 o SE-30
+const NAT = /(^|[;\s])N-(\d|[IVX])/i;
 const TOLL = /(^|[;\s])(AP-(6|8|9|15|36|41|46|51|53|61|66|71)|R-[2-5])(?!\d)/i;
 function leg(r) {
-  const pts = decode(r.geometry), km = r.distance / 1000, L = { km, min: r.duration / 60, pts, sm: sample(pts, km), st: [], fastKm: 0, tollKm: 0 };
+  const pts = decode(r.geometry), km = r.distance / 1000, L = { km, min: r.duration / 60, pts, sm: sample(pts, km), st: [], fastKm: 0, tollKm: 0, natKm: 0, regKm: 0 };
   for (const l of r.legs) for (const s of l.steps || []) {
     const c = (s.intersections || []).map(i => i.classes || []), k = s.distance / 1000, part = x => c.filter(q => q.includes(x)).length / (c.length || 1), id = `${s.ref || ''};${s.name || ''}`;
-    L.fastKm += k * (FAST.test(id) ? 1 : part('motorway')); L.tollKm += k * (TOLL.test(id) ? 1 : part('toll'));
+    // Muchas autovías autonómicas llevan matrícula de carretera normal: se reconocen por la velocidad
+    const fast = FAST.test(id) || k > 2 && k / (s.duration / 3600) >= (RING.test(s.ref || '') ? 75 : 82) ? 1 : part('motorway'); L.fastKm += k * fast;
+    if (NAT.test(s.ref || '')) L.natKm += k * (1 - fast); else if (s.ref || k > 3) L.regKm += k * (1 - fast);
+    L.tollKm += k * (TOLL.test(id) ? 1 : part('toll'));
   }
   return L;
 }
@@ -332,24 +350,25 @@ function label(routes) {
 
 async function findRoutes(from, to, round, step) {
   step('Buscando rutas de ida');
-  const outs = await route([from, to], true), R = [];
-  for (const o of outs) if (R.length < 3 && !R.some(r => overlap(o.sm, r.out.sm) > .8)) R.push({ out: o, back: null, via: null });
+  const two = L => L.natKm + L.regKm, enough = () => R.length >= 3 && Math.min(...R.map(r => two(r.out))) < 25;
+  const R = [], outs = await route([from, to], true);
+  for (const o of outs) if (R.length < 3 && !R.some(r => overlap(o.sm, r.out.sm) > (two(o) < two(r.out) - 15 ? .93 : .8))) R.push({ out: o, back: null, via: null });
   let backs = [];
   if (round) { step('Buscando rutas de vuelta'); backs = await route([to, from], true); for (const r of R) r.back = backs.map(b => [overlap(r.out.sm, b.sm), b]).sort((a, b) => b[0] - a[0])[0][1]; }
   // Alternativas por otras ciudades, sin entrar en ellas
-  if (R.length < 3 && dist(from, to) > 120) try {
+  if (!enough() && dist(from, to) > 120) try {
     step('Buscando rutas alternativas');
     const all = [from, to, ...CITY.map(c => c.p)], t = await osrm(`/table/v1/driving/${all.map(ll).join(';')}?annotations=duration&sources=0;1`), direct = t.durations[0][1], air = dist(from, to);
     const cand = CITY.map((c, i) => ({ c, r: (t.durations[0][i + 2] + t.durations[1][i + 2]) / direct })).filter(q => q.r < 1.22 && dist(q.c.p, from) > air * .18 && dist(q.c.p, to) > air * .12 && !R.some(r => nearest(r.out.sm, q.c.p).d < 14)).sort((a, b) => a.r - b.r);
     let tries = 0;
     for (const { c } of cand) {
-      if (R.length >= 3 || tries >= 3) break;
+      if (enough() || R.length >= 5 || tries >= 6) break;
       if (R.some(r => nearest(r.out.sm, c.p).d < 14)) continue;
       tries++; step(`Probando por ${c.name}`);
       const [w] = await route([from, c.p, to]), n = nearest(w.sm, c.p), a = at(w.sm, n.x - 18), b = at(w.sm, n.x + 18), a2 = at(w.sm, n.x - 16), b2 = at(w.sm, n.x + 20);
       if (!(a.x > 5 && b2.x < w.km - 5)) continue;
       const h1 = bearing(a.p, a2.p), h2 = bearing(b.p, b2.p), [o] = await route([from, a.p, b.p, to], false, [null, h1, h2, null]);
-      if (o.min > R[0].out.min * 1.25 || R.some(r => overlap(o.sm, r.out.sm) > .75)) continue;
+      if (o.min > R[0].out.min * 1.25 || R.length >= 3 && two(o) > Math.min(...R.map(r => two(r.out))) - 15 || R.some(r => overlap(o.sm, r.out.sm) > (two(o) < two(r.out) - 15 ? .93 : .75))) continue;
       const q = { out: o, back: null, via: c };
       if (round) { const [k] = await route([to, b.p, a.p, from], false, [null, (h2 + 180) % 360, (h1 + 180) % 360, null]); q.back = k; }
       R.push(q);
@@ -494,11 +513,24 @@ const saveForm = () => store.set('form', { f: Object.fromEntries(FIELDS.map(k =>
 
 /* --- Resultados --- */
 const word = n => n ? `${n} ${n === 1 ? 'parada' : 'paradas'}` : 'sin paradas';
-const rank = (r, p, c) => !p.ok ? 1e9 : c.goal === 'fast' ? p.min : p.total + p.min * c.euroMin + (c.goal === 'highway' ? [r.out, r.back].reduce((a, q) => a + (q ? Math.max(0, q.km - q.fastKm) * .15 : 0), 0) : 0);
+const rank = (p, c) => c.goal === 'fast' ? p.min : p.total + p.min * c.euroMin;
+// Todas las parejas de ida y vuelta: la mejor ida y la mejor vuelta pueden ir por sitios distintos
+const pair = (i, j) => { const a = S.base[i], b = S.base[j]; return i === j ? a : { name: `Ida ${low(a.name)}, vuelta ${low(b.name)}`, out: a.out, back: b.back, src: [i, j], traf: a.traf && b.traf ? [a.traf[0], b.traf[1]] : null }; };
+const low = t => t[0].toLowerCase() + t.slice(1);
+function best(c) {
+  const list = [], round = c.trip === 'round';
+  S.base.forEach((_, i) => S.base.forEach((q, j) => {
+    if (i !== j && (!round || !q.back || S.base[i].back === q.back)) return;
+    const r = pair(i, j), p = Engine.plan(r, c, { needB: c.planB }), legs = round && r.back ? [r.out, r.back] : [r.out], per = k => legs.reduce((a, L) => a + L[k], 0) / legs.length;
+    if (p.ok) list.push({ i: list.length, r, min: [p.minOut, p.minBack], nat: per('natKm'), reg: per('regKm'), score: rank(p, c) + (i === j ? 0 : .01) });
+  }));
+  const k = Engine.choose(list, c.goal); return k == null ? null : list[k].r;
+}
 function calc(pick, fit) {
-  const c = cfg(); if (!S.routes.length) return;
+  const c = cfg(); if (!S.routes.length) return; let mix = S.routes.find(r => r.src);
+  if (pick) { const r = best(c); mix = r && r.src ? r : null; S.routes = mix ? [mix, ...S.base] : [...S.base]; S.sel = Math.max(0, S.routes.indexOf(r)); }
+  else if (mix) { const r = S.routes[S.sel]; mix = c.trip === 'round' ? pair(...mix.src) : null; S.routes = mix ? [mix, ...S.base] : [...S.base]; S.sel = r.src ? mix ? 0 : S.routes.indexOf(S.base[r.src[0]]) : S.routes.indexOf(r); }
   S.plans = S.routes.map(r => Engine.plan(r, c, { needB: c.planB }));
-  if (pick) S.sel = S.routes.map((r, i) => [rank(r, S.plans[i], c), i]).sort((a, b) => a[0] - b[0])[0][1];
   show(); drawRoutes(fit); drawStations();
 }
 function select(i) { S.sel = i; S.touched = true; show(); drawRoutes(); drawStations(); }
@@ -508,8 +540,10 @@ function show() {
   $('routes').innerHTML = S.routes.map((r, i) => { const p = S.plans[i]; return `<button data-r="${i}" aria-pressed="${i === S.sel}"><span>${esc(r.name)}</span><span>${p.ok ? side(p, 'Ida', 'minOut', 0) + (p.dest != null ? '<br>' + side(p, 'Vuelta', 'minBack', 1) : '') + noTraf(i) : 'No viable'}</span></button>`; }).join('');
   if (P.ok) {
     $('head').innerHTML = P.dest != null ? `Ida ${hm(P.minOut)}<br>Vuelta ${hm(P.minBack)}` : `Ida ${hm(P.minOut)}`;
-    const fk = R.out.fastKm / R.out.km * 100, hw = S.routes.map((r, i) => ({ r, i, f: r.out.fastKm / r.out.km * 100 })).sort((a, b) => b.f - a.f)[0], more = c.goal === 'highway' && hw.f > fk + 3 ? ` ${hw.r.name} tiene más autovía en la ida (${nf(hw.f)} %), pero ${S.plans[hw.i].ok ? 'el viaje completo sale peor' : 'no hay repostajes suficientes'}.` : '';
-    const legBox = (t, km, eur, n, L) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${n == null ? 'sin contar en el tiempo' : word(n)}<br>${nf(eur, 2)} €${L && L.tollKm * c.toll > .5 ? `, con ${nf(L.tollKm * c.toll, 2)} € de peaje estimado` : ''}${L ? `<br>${nf(L.fastKm / L.km * 100)} % por autovía o autopista` : ''}</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.eurOut, inLeg(0), R.out) + (P.kmStay > 0 ? legBox('En destino', P.kmStay, P.eurStay) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.eurBack, inLeg(1), R.back) : ''); $('sub').textContent = (P.load ? `Sales con el GNC lleno, ${nf(P.G)} km` + (P.load.kg > .5 ? `: cargas unos ${nf(P.load.kg, 1)} kg en el origen (${nf(P.load.eur, 2)} €). El importe de cada tramo cuenta solo lo que consumes, no esa carga entera. ` : '. ') : '') + `Los kilómetros incluyen los desvíos para repostar${P.stops.length ? ', que en el mapa van en rosa' : ''}. ` + `La gasolina no baja de ${nf(P.low)} km de autonomía. ${R.traf ? 'Tiempos con tráfico.' : 'Tiempos sin tráfico.'}` + more;
+    const twoWay = L => L.natKm + L.regKm, why = [['ida', 'minOut', 'out'], ['vuelta', 'minBack', 'back']].slice(0, P.dest != null ? 2 : 1).map(([t, k, l]) => {
+      const f = S.plans.reduce((a, p, i) => p.ok && (a < 0 || p[k] < S.plans[a][k]) ? i : a, -1), dm = P[k] - S.plans[f][k], dk = twoWay(S.routes[f][l]) - twoWay(R[l]);
+      return dm >= 1 && dk >= 5 ? ` En la ${t} tarda ${nf(dm)} min más que la ruta más rápida, pero evita ${nf(dk)} km de doble sentido.` : ''; }).join('');
+    const legBox = (t, km, eur, n, L) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${n == null ? 'sin contar en el tiempo' : word(n)}<br>${nf(eur, 2)} €${L && L.tollKm * c.toll > .5 ? `, con ${nf(L.tollKm * c.toll, 2)} € de peaje estimado` : ''}${L ? `<br>${nf(L.fastKm / L.km * 100)} % por autovía o autopista${L.natKm >= 1 ? `<br>${nf(L.natKm)} km por nacional` : ''}${L.regKm >= 1 ? `<br>${nf(L.regKm)} km por regional` : ''}` : ''}</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.eurOut, inLeg(0), R.out) + (P.kmStay > 0 ? legBox('En destino', P.kmStay, P.eurStay) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.eurBack, inLeg(1), R.back) : ''); $('sub').textContent = (P.load ? `Sales con el GNC lleno, ${nf(P.G)} km` + (P.load.kg > .5 ? `: cargas unos ${nf(P.load.kg, 1)} kg en el origen (${nf(P.load.eur, 2)} €). El importe de cada tramo cuenta solo lo que consumes, no esa carga entera. ` : '. ') : '') + `Los kilómetros incluyen los desvíos para repostar${P.stops.length ? ', que en el mapa van en rosa' : ''}. ` + `La gasolina no baja de ${nf(P.low)} km de autonomía. ${R.traf ? 'Tiempos con tráfico.' : 'Tiempos sin tráfico.'}` + why;
     $('stops').innerHTML = P.stops.map((s, i) => { const title = P.dest != null && (!i || P.stops[i - 1].leg !== s.leg) ? `<li class="sep"><h2>Paradas de ${s.leg ? 'vuelta' : 'ida'}</h2></li>` : '', kmLeg = s.leg ? s.km - P.kmOut - P.kmStay : s.km;
       const f = [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '), a = s.alt;
       const alt = !s.kg ? '' : a ? `<div class="good">Si falla: ${a.next ? `sigue hasta ${esc(a.next.s.name)} (${a.next.kg ? 'GNC' : 'gasolina'}${a.next.leg !== s.leg ? ', a la vuelta' : ''})` : 'llegas sin repostar'}</div>` : '<div class="warn">Si falla: no hay alternativa. Llama antes de salir.</div>';
@@ -573,7 +607,7 @@ async function go() {
     const round = cfg().trip === 'round', R = await findRoutes(S.from.p, S.to.p, round, step), legs = [...new Set(R.flatMap(r => [r.out, r.back]).filter(Boolean))];
     for (let i = 0; i < legs.length; i++) { step(`Midiendo desvíos, ${i + 1} de ${legs.length}`); await detours(legs[i]); }
     if (me !== S.run) return;
-    S.routes = R; S.touched = false; msg(''); calc(true, true); refreshTraffic(); loadCams(); if (innerWidth < 860) $('res').scrollIntoView({ behavior: 'smooth' });
+    S.base = R; S.routes = R; S.touched = false; msg(''); calc(true, true); refreshTraffic(); loadCams(); if (innerWidth < 860) $('res').scrollIntoView({ behavior: 'smooth' });
   } catch (e) { if (me === S.run) msg(e && e.message ? e.message : 'No se ha podido calcular. Prueba de nuevo.'); }
   finally { if (me === S.run) $('go').disabled = false; }
 }
@@ -650,8 +684,8 @@ async function trafficLeg(L, date) {
   return L.tt[key] = parseTraffic(await r.json(), L, new Date(date), date - Date.now() < 36e5);
 }
 async function refreshTraffic() {
-  const me = S.trafRun = (S.trafRun || 0) + 1, rs = S.routes; if (!rs.length) return;
-  if (!S.tt) { S.traf = { state: 'off', msg: '' }; for (const r of rs) r.traf = null; showTraffic(); return; }
+  const me = S.trafRun = (S.trafRun || 0) + 1, rs = S.base; if (!S.routes.length) return;
+  if (!S.tt) { S.traf = { state: 'off', msg: '' }; for (const r of S.routes) r.traf = null; showTraffic(); return; }
   S.traf = { state: 'wait', msg: '' }; showTraffic();
   const c = cfg(), out = new Date($('c-out').value), go0 = isNaN(out) || out < Date.now() ? new Date() : out; let err = '';
   const past = !isNaN(out) && Date.now() - out > 6e5, get = async (L, d) => { try { return await trafficLeg(L, d); } catch (e) { err = e.message; return null; } };
@@ -759,7 +793,7 @@ $('sosOpen').addEventListener('click', () => sosOpen($('sos').hidden));
 $('sosGo').addEventListener('click', sosLocate);
 $('sosL').addEventListener('input', () => sosShow());
 $('form').addEventListener('submit', e => { e.preventDefault(); go(); });
-let tick; $('form').addEventListener('input', e => { if (!e.target.id.startsWith('c-')) return; saveForm(); if (e.target.id === 'c-trip') $('roundBox').hidden = e.target.value !== 'round'; clearTimeout(tick); tick = setTimeout(() => { if (!S.routes.length) return; if (cfg().trip === 'round' && S.routes.some(r => !r.back)) go(); else { if (e.target.id === 'c-goal') S.touched = false; calc(e.target.id === 'c-goal'); refreshTraffic(); } }, 250); });
+let tick; $('form').addEventListener('input', e => { if (!e.target.id.startsWith('c-')) return; saveForm(); if (e.target.id === 'c-trip') $('roundBox').hidden = e.target.value !== 'round'; clearTimeout(tick); tick = setTimeout(() => { if (!S.routes.length) return; if (cfg().trip === 'round' && S.routes.some(r => !r.back)) go(); else { const again = ['c-goal', 'c-trip'].includes(e.target.id); if (again) S.touched = false; calc(again); refreshTraffic(); } }, 250); });
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
   if (d.r) select(+d.r);
