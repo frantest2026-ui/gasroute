@@ -54,7 +54,7 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 #trip{border-bottom:6px solid var(--yel)}#trip .big{font-size:24px;font-weight:800;line-height:1.2}#trip .go{flex:1;min-height:56px;background:var(--sign);border-color:var(--sign);color:#fff;font-size:18px}
 #sos{border-bottom:1px solid var(--line)}#sosGo{width:100%;margin-top:12px;background:var(--sign);border-color:var(--sign);color:#fff}#sosMsg{margin-top:10px}
 #stops,#sosList{list-style:none;margin:16px 0 0;padding:0}#sosList li{display:grid;grid-template-columns:40px 1fr;gap:12px;padding:14px 0;border-top:1px solid var(--line)}.pin.sos{background:#b3201b}
-#traffic{margin-top:14px}#traffic h3{margin-top:12px}#traffic ul{margin:4px 0 0;padding-left:20px}#ttKey{-webkit-text-security:disc}
+#traffic{margin-top:14px}#traffic h3{margin-top:12px}#traffic ul{margin:4px 0 0;padding-left:20px}#ttKey:not(.see){-webkit-text-security:disc}
 #legs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:12px}#legs div{border-top:3px solid var(--sign);padding-top:8px}#legs b,#legs strong,#legs span{display:block}#legs strong{font-size:24px;line-height:1.2}#legs span{font-size:14px;color:var(--soft)}#stops li.sep{display:block;padding:18px 0 0;border:0}#stops li.sep h2{margin:0 0 10px;font-size:20px}</style></head><body>
 <div id="map" aria-label="Mapa de la ruta"></div>
 <main id="panel">
@@ -94,6 +94,8 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 </details>
 <details id="ttBox"><summary>Tráfico y radares</summary>
 <label for="ttKey">Clave de TomTom<input id="ttKey" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+<div class="acts"><button type="button" id="ttTest">Comprobar clave</button><button type="button" id="ttSee">Ver clave</button></div>
+<p id="ttMsg" role="status" style="margin-top:8px"></p>
 <p class="soft" style="margin-top:8px">Se guarda solo en este dispositivo y se envía únicamente a TomTom. Puedes crearla gratis y sin tarjeta en <a href="https://developer.tomtom.com" target="_blank" rel="noopener">developer.tomtom.com</a>. Los radares no la necesitan.</p>
 </details></div>
 </form>
@@ -685,7 +687,7 @@ function sosShow(fit) {
 }
 
 /* --- Tráfico de TomTom: tiempo e incidencias sobre la misma ruta, en cada sentido --- */
-S.tt = store.get('tt', ''); S.traf = { state: 'off', msg: '' }; S.cams = [];
+S.tt = store.get('tt', '').replace(/[^A-Za-z0-9_-]/g, ''); S.traf = { state: 'off', msg: '' }; S.cams = [];
 const hasTraf = () => S.routes.some(r => r.traf);
 const enc5 = pts => { let o = '', a = 0, b = 0; const f = v => { v = v < 0 ? -2 * v - 1 : 2 * v; let q = ''; while (v >= 32) { q += String.fromCharCode(v % 32 + 95); v = Math.floor(v / 32); } return q + String.fromCharCode(v + 63); }; for (const p of pts) { const x = Math.round(p[0] * 1e5), y = Math.round(p[1] * 1e5); o += f(x - a) + f(y - b); a = x; b = y; } return o; };
 const localISO = d => { const z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}:00`; };
@@ -701,17 +703,35 @@ function parseTraffic(j, L, dep, live) {
   }).filter(q => q.delay >= 1 || q.cat !== 'JAM').sort((a, b) => a.x - b.x);
   return { min: m.travelTimeInSeconds / 60, extra: Math.max(0, (m.travelTimeInSeconds - (m.noTrafficTravelTimeInSeconds ?? m.travelTimeInSeconds)) / 60), items, dep, live };
 }
+// Limpia lo que se cuela al copiar: espacios, saltos, comillas, caracteres invisibles o la dirección entera
+const cleanKey = t => { const m = String(t).match(/[?&]key=([^&\s]+)/); return (m ? m[1] : String(t)).replace(/[^A-Za-z0-9_-]/g, ''); };
+let ttLast = 0;
+async function tomtom(path, opt = {}) {
+  for (let n = 0; ; n++) {
+    // TomTom admite como mínimo 5 consultas por segundo: se envían 4
+    const at = ttLast = Math.max(Date.now(), ttLast + 250); await sleep(at - Date.now());
+    let q; try { q = await fetch(`https://api.tomtom.com${path}&key=${S.tt}`, { ...opt, signal: AbortSignal.timeout(25000) }); } catch { throw new Error('No se puede conectar con TomTom.'); }
+    if (q.ok) return q.json();
+    if (q.status === 429 && n < 2) { await sleep(1500 * (n + 1)); continue; }
+    throw new Error(q.status === 401 ? 'TomTom no reconoce la clave (error 401). Suele ser que se ha copiado incompleta o que se ha borrado. Cópiala de nuevo en «Tráfico y radares».'
+      : q.status === 403 ? 'TomTom reconoce la clave, pero no le deja calcular rutas (error 403). Activa «Routing API» para esa clave en tu cuenta de TomTom, o crea una nueva.'
+      : q.status === 429 ? 'Se ha alcanzado el límite de consultas de TomTom (error 429). Prueba más tarde.' : `TomTom no ha podido calcular el tráfico (error ${q.status}).`);
+  }
+}
+async function testKey() {
+  const out = (t, cls = '') => { $('ttMsg').className = cls; $('ttMsg').textContent = t; };
+  if (!S.tt) return out('Pega primero tu clave.');
+  out('Comprobando…'); $('ttTest').disabled = true;
+  try { await tomtom('/routing/1/calculateRoute/40.4168,-3.7038:40.4530,-3.6883/json?traffic=true&travelMode=car'); out(`La clave funciona. Tiene ${S.tt.length} caracteres.`, 'good'); }
+  catch (e) { out(`${e.message} La clave guardada tiene ${S.tt.length} caracteres y termina en «${S.tt.slice(-3)}».`, 'warn'); }
+  finally { $('ttTest').disabled = false; }
+}
 async function trafficLeg(L, date) {
   const soon = date - Date.now() < 6e4, d = soon ? new Date() : new Date(Math.floor(date / 9e5) * 9e5), future = d - Date.now() > 6e4;
   const key = future ? localISO(d) : 'ya' + Math.floor(Date.now() / 3e5); L.tt ||= {}; if (L.tt[key]) return L.tt[key];
   const a = L.pts[0], b = L.pts[L.pts.length - 1], pt = p => p.map(v => v.toFixed(5)).join();
-  let r; try {
-    r = await fetch(`https://api.tomtom.com/routing/1/calculateRoute/${pt(a)}:${pt(b)}/json?key=${encodeURIComponent(S.tt)}&traffic=true&travelMode=car&computeTravelTimeFor=all&sectionType=traffic&reconstructionMode=track${future ? '&departAt=' + localISO(d) : ''}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ encodedPolyline: enc5(L.pts), encodedPolylinePrecision: 5 }), signal: AbortSignal.timeout(25000) });
-  } catch { throw new Error('No se puede conectar con TomTom.'); }
-  if (r.status === 401 || r.status === 403) throw new Error('TomTom no acepta la clave. Revísala en «Tráfico y radares».');
-  if (r.status === 429) throw new Error('Se ha alcanzado el límite de consultas de TomTom. Prueba más tarde.');
-  if (!r.ok) throw new Error('TomTom no ha podido calcular el tráfico.');
-  return L.tt[key] = parseTraffic(await r.json(), L, new Date(date), date - Date.now() < 36e5);
+  const j = await tomtom(`/routing/1/calculateRoute/${pt(a)}:${pt(b)}/json?traffic=true&travelMode=car&computeTravelTimeFor=all&sectionType=traffic&reconstructionMode=track${future ? '&departAt=' + localISO(d) : ''}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ encodedPolyline: enc5(L.pts), encodedPolylinePrecision: 5 }) });
+  return L.tt[key] = parseTraffic(j, L, new Date(date), date - Date.now() < 36e5);
 }
 async function refreshTraffic() {
   const me = S.trafRun = (S.trafRun || 0) + 1, rs = S.base; if (!S.routes.length) return;
@@ -853,6 +873,8 @@ document.addEventListener('click', e => {
   if (d.r) select(+d.r);
   else if (d.see) seeDetour(+d.see);
   else if (b.id === 'ttGo') refreshTraffic();
+  else if (b.id === 'ttTest') testKey();
+  else if (b.id === 'ttSee') b.textContent = $('ttKey').classList.toggle('see') ? 'Ocultar clave' : 'Ver clave';
   else if (b.id === 'ttAdd') { $('ttBox').open = true; $('ttKey').scrollIntoView({ block: 'center' }); $('ttKey').focus(); }
   else if (b.id === 'tripGo') tripStart();
   else if (d.trip) { if (d.trip === 'end') { S.trip = null; tripShow(); } else tripStep(+d.trip); tripWatch(); }
@@ -864,7 +886,7 @@ document.addEventListener('click', e => {
   else if (b.id === 'swap') { const a = S.from, z = S.to; setPlace('from', z); setPlace('to', a); }
   else if (d.broken) { const s = S.stations.find(q => q.id === d.broken); if (!s) return; s.broken = !s.broken; if (s.broken) S.broken[s.id] = Date.now(); else delete S.broken[s.id]; store.set('broken', S.broken); if (map) map.closePopup(); sosShow(); if (S.routes.length) calc(); else drawStations(); }
 });
-$('ttKey').value = S.tt; $('ttKey').addEventListener('change', () => { S.tt = $('ttKey').value.trim(); store.set('tt', S.tt); for (const r of S.routes) for (const L of [r.out, r.back]) if (L) L.tt = {}; refreshTraffic(); if (!S.tt && S.routes.length) calc(); });
+$('ttKey').value = S.tt; $('ttKey').addEventListener('change', () => { S.tt = $('ttKey').value = cleanKey($('ttKey').value); store.set('tt', S.tt); $('ttMsg').textContent = ''; for (const r of S.routes) for (const L of [r.out, r.back]) if (L) L.tt = {}; refreshTraffic(); if (!S.tt && S.routes.length) calc(); });
 $('file').addEventListener('change', async e => { try { const d = parseMiteco(JSON.parse(await e.target.files[0].text())); useStations(d); dbSet('miteco', d); $('fileBox').hidden = true; } catch { $('data').textContent = 'Ese archivo no tiene el formato del MITECO.'; } });
 new ResizeObserver(chart).observe($('chart'));
 
