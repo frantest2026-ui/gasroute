@@ -38,7 +38,7 @@ input[type=time],input[type^=datetime]{-webkit-appearance:none;appearance:none}
 #msg{margin-top:10px;min-height:24px}
 summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}summary::before{content:"+";width:22px;font-weight:800}details[open]>summary::before{content:"–"}
 #routes{display:grid;gap:8px;margin-bottom:16px}
-#routes button{justify-content:space-between;gap:12px;text-align:left;line-height:1.3}#routes button span:last-child{text-align:right;flex:none;font-weight:400}
+#routes button{flex-direction:column;align-items:flex-start;gap:2px;text-align:left;line-height:1.3}#routes button span:last-child{font-weight:400}
 #routes button[aria-pressed=true]{background:var(--sign);border-color:var(--sign);color:#fff}
 #head{font-size:28px;font-weight:800;line-height:1.1}
 #chart{display:block;width:100%;height:230px;margin-top:14px;background:var(--sign);border-radius:8px}#chart text{font-size:13px;fill:#fff}
@@ -59,7 +59,7 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 <div class="place"><label for="to">Destino</label><div class="in"><input id="to" placeholder="Llanes, Benasque…"><button type="button" id="swap">Invertir</button></div><div class="sug" id="to-sug" hidden></div></div>
 <div class="grid" style="margin-top:12px">
 <label>Viaje<select id="c-trip"><option value="round">Ida y vuelta</option><option value="one">Solo ida</option></select></label>
-<label>Preferencia<select id="c-goal"><option value="balanced">La más equilibrada</option><option value="fast">La más rápida</option><option value="highway">Autopistas y autovías</option></select></label>
+<label>Preferencia<select id="c-goal"><option value="balanced">Más equilibrada</option><option value="fast">Más rápida</option><option value="highway">Por autovías</option></select></label>
 </div><div class="grid" style="margin-top:12px;grid-template-columns:1fr"><label>Salida<input id="c-out" type="datetime-local"></label></div>
 <div class="grid" id="roundBox" style="margin-top:12px;grid-template-columns:repeat(3,1fr)">
 <label>Días allí<input id="c-days" type="number" inputmode="numeric" min="0" max="60"></label>
@@ -223,7 +223,7 @@ const Engine = (() => {
     const toll = legs.reduce((a, L) => a + (L ? (L.tollKm || 0) * c.toll : 0), 0), leave = path.find(a => a.ev === 'stay');
     const min = res.last.min[0] + res.last.min[1], fuel = credit(res.last);
     return { ok: true, G, stops, minOut: res.last.min[0], minBack: res.last.min[1], min, fuel, toll, total: fuel + toll, km: res.last.km,
-      low: Math.min(...path.map(a => a.p)), dest: leave ? leave.prev.km : null, kmOut: leave ? leave.prev.km : res.last.km, kmStay: leave ? leave.km - leave.prev.km : 0, kmBack: leave ? res.last.km - leave.km : 0, points: path.map(a => ({ km: a.km, g: a.g, p: a.p })) };
+      low: Math.min(...path.map(a => a.p)), dest: leave ? leave.prev.km : null, kmOut: leave ? leave.prev.km : res.last.km, kmStay: leave ? leave.km - leave.prev.km : 0, kmBack: leave ? res.last.km - leave.km : 0, eurOut: leave ? credit(leave.prev) + (route.out.tollKm || 0) * c.toll : fuel + toll, eurStay: leave ? credit(leave) - credit(leave.prev) : 0, eurBack: leave ? fuel - credit(leave) + (route.back.tollKm || 0) * c.toll : 0, points: path.map(a => ({ km: a.km, g: a.g, p: a.p })) };
   }
   return { plan, rejected, range, parseHours, openFor, clock, DEFAULTS };
 })();
@@ -442,13 +442,13 @@ function calc(pick, fit) {
 }
 function select(i) { S.sel = i; show(); drawRoutes(); drawStations(); }
 function show() {
-  const c = cfg(), P = S.plans[S.sel], R = S.routes[S.sel], best = Math.min(...S.plans.filter(p => p.ok).map(p => p.min));
+  const c = cfg(), P = S.plans[S.sel], R = S.routes[S.sel], best = k => Math.min(...S.plans.filter(p => p.ok).map(p => p[k])), side = (p, t, k, l) => { const x = p[k] - best(k); return `${t} ${hm(p[k])}, ${word(p.stops.filter(s => s.leg === l).length)}${x > 10 ? ` (+${nf(x)} min)` : ''}`; };
   $('res').hidden = false;
-  $('routes').innerHTML = S.routes.map((r, i) => { const p = S.plans[i], x = p.ok ? p.min - best : 0; return `<button data-r="${i}" aria-pressed="${i === S.sel}"><span>${esc(r.name)}</span><span>${p.ok ? `${hm(p.min)}, ${nf(p.total)} €<br>${word(p.stops.length)}${x > 10 ? `, ${nf(x)} min más` : ''}` : 'No viable'}</span></button>`; }).join('');
+  $('routes').innerHTML = S.routes.map((r, i) => { const p = S.plans[i]; return `<button data-r="${i}" aria-pressed="${i === S.sel}"><span>${esc(r.name)}</span><span>${p.ok ? side(p, 'Ida', 'minOut', 0) + (p.dest != null ? '<br>' + side(p, 'Vuelta', 'minBack', 1) : '') : 'No viable'}</span></button>`; }).join('');
   if (P.ok) {
-    $('head').textContent = `${P.stops.length ? word(P.stops.length) : 'Sin paradas'}, ${hm(P.min)} y ${nf(P.total, 2)} €`;
-    const fk = R.out.fastKm / R.out.km * 100;
-    const legBox = (t, km, min, n) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${min == null ? 'sin contar en el tiempo' : `${hm(min)}, ${word(n)}`}</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.minOut, inLeg(0)) + (P.kmStay > 0 ? legBox('En destino', P.kmStay) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.minBack, inLeg(1)) : ''); $('sub').textContent = `Los kilómetros incluyen los desvíos para repostar. ${nf(fk)} % de la ida por autovía o autopista. ` + (P.toll > .5 ? `Incluye unos ${nf(P.toll)} € de peaje estimado. ` : '') + `La gasolina no baja de ${nf(P.low)} km de autonomía. Tiempos sin tráfico.`;
+    $('head').innerHTML = P.dest != null ? `Ida ${hm(P.minOut)}<br>Vuelta ${hm(P.minBack)}` : `Ida ${hm(P.minOut)}`;
+    const fk = R.out.fastKm / R.out.km * 100, hw = S.routes.map((r, i) => ({ r, i, f: r.out.fastKm / r.out.km * 100 })).sort((a, b) => b.f - a.f)[0], more = c.goal === 'highway' && hw.f > fk + 3 ? ` ${hw.r.name} tiene más autovía (${nf(hw.f)} %), pero ${S.plans[hw.i].ok ? 'el viaje completo sale peor' : 'no hay repostajes suficientes'}.` : '';
+    const legBox = (t, km, eur, n) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${n == null ? 'sin contar en el tiempo' : word(n)}<br>${nf(eur, 2)} €</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.eurOut, inLeg(0)) + (P.kmStay > 0 ? legBox('En destino', P.kmStay, P.eurStay) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.eurBack, inLeg(1)) : ''); $('sub').textContent = `Los kilómetros incluyen los desvíos para repostar. ${nf(fk)} % de la ida por autovía o autopista. ` + (P.toll > .5 ? `Incluye unos ${nf(P.toll)} € de peaje estimado. ` : '') + `La gasolina no baja de ${nf(P.low)} km de autonomía. Tiempos sin tráfico.` + more;
     $('stops').innerHTML = P.stops.map((s, i) => { const title = P.dest != null && (!i || P.stops[i - 1].leg !== s.leg) ? `<li class="sep"><h2>Paradas de ${s.leg ? 'vuelta' : 'ida'}</h2></li>` : '', kmLeg = s.leg ? s.km - P.kmOut - P.kmStay : s.km;
       const f = [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '), a = s.alt;
       const alt = !s.kg ? '' : a ? `<div class="good">Si falla: ${a.next ? `sigue hasta ${esc(a.next.s.name)} (${a.next.kg ? 'GNC' : 'gasolina'}${a.next.leg !== s.leg ? ', a la vuelta' : ''})` : 'llegas sin repostar'}</div>` : '<div class="warn">Si falla: no hay alternativa. Llama antes de salir.</div>';
@@ -502,9 +502,9 @@ for (const k of ['from', 'to']) {
 /* --- Calcular --- */
 async function go() {
   const me = ++S.run, msg = t => { if (me === S.run) $('msg').textContent = t; }, step = t => { if (me !== S.run) throw 0; msg(t + '…'); };
-  if (S.from === null || S.to === null) {
-    for (const k of ['from', 'to']) if (!S[k] && $(k).value.trim()) try { const r = await geocode($(k).value.trim()); if (r[0]) { S[k] = r[0]; $(k).value = r[0].name; } } catch {}
-    if (!S.from || !S.to) { msg(`Elige ${!S.from ? 'el origen' : 'el destino'} en la lista o tocando el mapa.`); return; }
+  if (S.from === null || S.to === null) { let down = false;
+    for (const k of ['from', 'to']) if (!S[k] && $(k).value.trim()) try { const r = await geocode($(k).value.trim()); if (r[0]) { S[k] = r[0]; $(k).value = r[0].name; } } catch { down = true; }
+    if (!S.from || !S.to) { msg(down ? 'El buscador de lugares no responde ahora. Toca el mapa para elegir el punto.' : `Elige ${!S.from ? 'el origen' : 'el destino'} en la lista o tocando el mapa.`); return; }
   }
   saveForm(); $('go').disabled = true;
   try {
