@@ -340,12 +340,16 @@ async function route(pts, alt, bear) {
 
 /* --- Ciudades para nombrar rutas y buscar alternativas --- */
 const CITY = 'Madrid 40.42 -3.70|Barcelona 41.39 2.17|Valencia 39.47 -0.38|Sevilla 37.39 -5.98|Zaragoza 41.65 -0.88|Málaga 36.72 -4.42|Murcia 37.98 -1.13|Bilbao 43.26 -2.93|Alicante 38.35 -0.48|Córdoba 37.89 -4.78|Valladolid 41.65 -4.73|Vigo 42.23 -8.72|Gijón 43.53 -5.66|A Coruña 43.36 -8.41|Granada 37.18 -3.60|Vitoria 42.85 -2.67|Oviedo 43.36 -5.85|Pamplona 42.81 -1.65|Almería 36.84 -2.46|San Sebastián 43.32 -1.98|Burgos 42.34 -3.70|Santander 43.46 -3.81|Albacete 38.99 -1.86|Logroño 42.47 -2.45|Badajoz 38.88 -6.97|Salamanca 40.97 -5.66|Huelva 37.26 -6.94|Lleida 41.62 0.62|Tarragona 41.12 1.25|León 42.60 -5.57|Cádiz 36.53 -6.29|Jaén 37.77 -3.79|Ourense 42.34 -7.86|Girona 41.98 2.82|Lugo 43.01 -7.56|Cáceres 39.47 -6.37|Guadalajara 40.63 -3.16|Toledo 39.86 -4.02|Pontevedra 42.43 -8.64|Palencia 42.01 -4.53|Ciudad Real 38.99 -3.93|Zamora 41.50 -5.75|Ávila 40.66 -4.70|Cuenca 40.07 -2.13|Huesca 42.14 -0.41|Segovia 40.95 -4.12|Soria 41.76 -2.47|Teruel 40.34 -1.11|Mérida 38.92 -6.34|Ponferrada 42.55 -6.60|Santiago 42.88 -8.54|Torrelavega 43.35 -4.05|Osorno 42.41 -4.36|Benavente 42.00 -5.68|Aranda de Duero 41.67 -3.69|Tudela 42.06 -1.60|Barbastro 42.04 0.13|Manzanares 39.00 -3.37|Bailén 38.10 -3.78|Castellón 39.99 -0.04'.split('|').map(s => { const m = s.match(/^(.*) (\S+) (\S+)$/); return { name: m[1], p: [+m[2], +m[3]] }; });
+// Pasos que se muestran siempre que pillen de camino, aunque no sean la opción con más autovía.
+// Aguilar se sitúa en la N-627, porque la A-67 también pasa junto al pueblo
+const MUST = [{ name: 'Aguilar de Campoo', p: [42.671541, -3.930419] }];
 
 function label(routes) {
   const near = routes.map(r => CITY.filter(c => { const n = nearest(r.out.sm, c.p); return n.d < 9 && n.x > 30 && n.x < r.out.km - 20; }));
   routes.forEach((r, i) => {
     const own = near[i].filter(c => routes.length === 1 || !near.every(n => n.includes(c))), pick = (own.length ? own : near[i]).slice(0, 2);
     if (r.via && own.includes(r.via) && !pick.includes(r.via)) pick[pick.length - 1] = r.via;
+    const must = MUST.filter(c => nearest(r.out.sm, c.p).d < 2); if (must.length) pick.splice(1, 9, ...must);
     pick.sort((a, b) => nearest(r.out.sm, a.p).x - nearest(r.out.sm, b.p).x);
     r.name = pick.length ? 'Por ' + pick.map(c => c.name).join(' y ') : i ? `Alternativa ${i}` : 'Ruta directa';
   });
@@ -359,22 +363,26 @@ async function findRoutes(from, to, round, step) {
   let backs = [];
   if (round) { step('Buscando rutas de vuelta'); backs = await route([to, from], true); for (const r of R) r.back = backs.map(b => [overlap(r.out.sm, b.sm), b]).sort((a, b) => b[0] - a[0])[0][1]; }
   // Alternativas por otras ciudades, sin entrar en ellas
-  if (!enough() && dist(from, to) > 120) try {
+  if (dist(from, to) > 120) try {
     step('Buscando rutas alternativas');
-    const all = [from, to, ...CITY.map(c => c.p)], t = await osrm(`/table/v1/driving/${all.map(ll).join(';')}?annotations=duration&sources=0;1`), direct = t.durations[0][1], air = dist(from, to);
+    const all = [from, to, ...CITY.map(c => c.p), ...MUST.map(c => c.p)], t = await osrm(`/table/v1/driving/${all.map(ll).join(';')}?annotations=duration&sources=0;1`), direct = t.durations[0][1], air = dist(from, to);
     const cand = CITY.map((c, i) => ({ c, r: (t.durations[0][i + 2] + t.durations[1][i + 2]) / direct })).filter(q => q.r < 1.22 && dist(q.c.p, from) > air * .18 && dist(q.c.p, to) > air * .12 && !R.some(r => nearest(r.out.sm, q.c.p).d < 14)).sort((a, b) => a.r - b.r);
+    const through = async (c, must) => {
+      step(`Probando por ${c.name}`);
+      const [w] = await route([from, c.p, to]), n = nearest(w.sm, c.p), a = at(w.sm, n.x - 18), b = at(w.sm, n.x + 18), a2 = at(w.sm, n.x - 16), b2 = at(w.sm, n.x + 20);
+      if (!(a.x > 5 && b2.x < w.km - 5)) return;
+      const h1 = bearing(a.p, a2.p), h2 = bearing(b.p, b2.p), [o] = await route([from, a.p, b.p, to], false, [null, h1, h2, null]);
+      if (o.min > R[0].out.min * 1.25 || !must && R.length >= 3 && two(o) > Math.min(...R.map(r => two(r.out))) - 15 || R.some(r => overlap(o.sm, r.out.sm) > (must || two(o) < two(r.out) - 15 ? .93 : .75))) return;
+      const q = { out: o, back: null, via: c };
+      if (round) { const [k] = await route([to, b.p, a.p, from], false, [null, (h2 + 180) % 360, (h1 + 180) % 360, null]); q.back = k; }
+      R.push(q);
+    };
+    for (const [i, c] of MUST.entries()) { const k = CITY.length + 2 + i; if ((t.durations[0][k] + t.durations[1][k]) / direct < 1.15 && dist(c.p, from) > 25 && dist(c.p, to) > 25 && !R.some(r => nearest(r.out.sm, c.p).d < 2)) await through(c, true); }
     let tries = 0;
     for (const { c } of cand) {
       if (enough() || R.length >= 5 || tries >= 6) break;
       if (R.some(r => nearest(r.out.sm, c.p).d < 14)) continue;
-      tries++; step(`Probando por ${c.name}`);
-      const [w] = await route([from, c.p, to]), n = nearest(w.sm, c.p), a = at(w.sm, n.x - 18), b = at(w.sm, n.x + 18), a2 = at(w.sm, n.x - 16), b2 = at(w.sm, n.x + 20);
-      if (!(a.x > 5 && b2.x < w.km - 5)) continue;
-      const h1 = bearing(a.p, a2.p), h2 = bearing(b.p, b2.p), [o] = await route([from, a.p, b.p, to], false, [null, h1, h2, null]);
-      if (o.min > R[0].out.min * 1.25 || R.length >= 3 && two(o) > Math.min(...R.map(r => two(r.out))) - 15 || R.some(r => overlap(o.sm, r.out.sm) > (two(o) < two(r.out) - 15 ? .93 : .75))) continue;
-      const q = { out: o, back: null, via: c };
-      if (round) { const [k] = await route([to, b.p, a.p, from], false, [null, (h2 + 180) % 360, (h1 + 180) % 360, null]); q.back = k; }
-      R.push(q);
+      tries++; await through(c);
     }
   } catch { /* sin alternativas extra se sigue con las que haya */ }
   label(R); return R;
