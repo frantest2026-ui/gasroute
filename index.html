@@ -50,17 +50,21 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 @media(min-width:860px){body{display:grid;grid-template-columns:430px 1fr;height:100vh;overflow:hidden}#panel{order:-1;overflow-y:auto;height:100vh}#map{height:100vh}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}#sosOpen{background:var(--yel);border-color:var(--yel);color:#10213a}
+#sos{border-bottom:1px solid var(--line)}#sosGo{width:100%;margin-top:12px;background:var(--sign);border-color:var(--sign);color:#fff}#sosMsg{margin-top:10px}
+#stops,#sosList{list-style:none;margin:16px 0 0;padding:0}#sosList li{display:grid;grid-template-columns:40px 1fr;gap:12px;padding:14px 0;border-top:1px solid var(--line)}.pin.sos{background:#b3201b}
 #legs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:12px}#legs div{border-top:3px solid var(--sign);padding-top:8px}#legs b,#legs strong,#legs span{display:block}#legs strong{font-size:24px;line-height:1.2}#legs span{font-size:14px;color:var(--soft)}#stops li.sep{display:block;padding:18px 0 0;border:0}#stops li.sep h2{margin:0 0 10px;font-size:20px}</style></head><body>
 <div id="map" aria-label="Mapa de la ruta"></div>
 <main id="panel">
 <form id="form" autocomplete="off">
-<div class="band hero"><h1>GasRoute</h1>
+<div class="band hero"><div class="top"><h1>GasRoute</h1><button type="button" id="sosOpen" aria-expanded="false" aria-controls="sos">Me he quedado sin gas</button></div>
 <div class="place"><label for="from">Origen</label><div class="in"><input id="from" placeholder="Dirección o lugar"><button type="button" data-here="1">Aquí</button></div><div class="sug" id="from-sug" hidden></div></div>
 <div class="place"><label for="to">Destino</label><div class="in"><input id="to" placeholder="Llanes, Benasque…"><button type="button" id="swap">Invertir</button></div><div class="sug" id="to-sug" hidden></div></div>
 <div class="grid" style="margin-top:12px">
 <label>Viaje<select id="c-trip"><option value="round">Ida y vuelta</option><option value="one">Solo ida</option></select></label>
 <label>Preferencia<select id="c-goal"><option value="balanced">Más equilibrada</option><option value="fast">Más rápida</option><option value="highway">Por autovías</option></select></label>
 </div><div class="grid" style="margin-top:12px;grid-template-columns:1fr"><label>Salida<input id="c-out" type="datetime-local"></label></div>
+<label class="chk" style="margin-top:8px"><input type="checkbox" id="c-full">Cargo GNC en el origen y salgo lleno</label>
 <div class="grid" id="roundBox" style="margin-top:12px;grid-template-columns:repeat(3,1fr)">
 <label>Días allí<input id="c-days" type="number" inputmode="numeric" min="0" max="60"></label>
 <label>Km al día<input id="c-kmDay" type="number" inputmode="numeric" min="0" max="500"></label>
@@ -85,6 +89,11 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 <label class="chk"><input type="checkbox" id="c-planB">Exigir alternativa en cada parada de GNC</label>
 </details></div>
 </form>
+<section id="sos" class="band" hidden><h2>Gasolina 95 más próxima</h2>
+<label for="sosL">Gasolina que queda en el depósito, litros<input id="sosL" type="number" inputmode="decimal" min="0" max="11" step="0.1" placeholder="De 0 a 11"></label>
+<div class="acts"><button type="button" data-l="11">Lleno</button><button type="button" data-l="8.25">¾</button><button type="button" data-l="5.5">½</button><button type="button" data-l="2.75">¼</button></div>
+<button type="button" id="sosGo">Buscar desde mi posición</button>
+<p id="sosMsg" role="status"></p><ol id="sosList"></ol></section>
 <section id="res" class="band" hidden aria-live="polite"><h2>Rutas</h2><div id="routes"></div>
 <p id="head"></p><div id="legs"></div><p id="sub" style="margin-top:6px"></p><svg id="chart" role="img" aria-label="Autonomía de GNC y gasolina durante el viaje"></svg>
 <ol id="stops"></ol><div class="acts" id="nav"></div>
@@ -102,7 +111,7 @@ const Engine = (() => {
   const TANK_KG = 26, TANK_L = 11, GAS_KM = 100, EPS = 1e-6, WEEK = 10080;
   const LIMIT_KM = 25, LIMIT_FAST = 30, LIMIT_SLOW = 15;
   const DEFAULTS = { trip: 'round', goal: 'balanced', days: 0, kmDay: 0, t0: 540, back: '10:00', use: 5.2, extra: 0, g0: 500, l0: 11,
-    reserve: 30, euroMin: 0.12, stopMin: 8, base: 1.10, petrol: 1.50, tf: 0.87, toll: 0.10, planB: false };
+    reserve: 30, euroMin: 0.12, stopMin: 8, base: 1.10, petrol: 1.50, tf: 0.87, toll: 0.10, planB: false, full: false };
   const clock = s => { const [h, m] = String(s || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
   const range = c => TANK_KG / (c.use * (1 + c.extra / 100)) * 100;
 
@@ -154,7 +163,7 @@ const Engine = (() => {
     });
     const pace = legs.map(L => L ? L.min * c.tf / L.km : 0);
     const G = range(c), kgKm = TANK_KG / G, lKm = TANK_L / GAS_KM;
-    const start = { g: Math.min(c.g0, G), p: Math.min(c.l0, TANK_L) / lKm };
+    const g0 = Math.min(c.g0, G), start = { g: c.full ? G : g0, p: Math.min(c.l0, TANK_L) / lKm };
     const timedAfter = new Array(nodes.length).fill(false);
     for (let i = nodes.length - 2; i >= 0; i--) timedAfter[i] = nodes[i + 1].type !== 'leave' && (!!nodes[i + 1].timed || timedAfter[i + 1]);
 
@@ -222,10 +231,18 @@ const Engine = (() => {
     for (const s of stops) if (s.kg > 0) s.alt = fallback(s.i, s.at);
     const toll = legs.reduce((a, L) => a + (L ? (L.tollKm || 0) * c.toll : 0), 0), leave = path.find(a => a.ev === 'stay');
     const min = res.last.min[0] + res.last.min[1], fuel = credit(res.last);
-    return { ok: true, G, stops, minOut: res.last.min[0], minBack: res.last.min[1], min, fuel, toll, total: fuel + toll, km: res.last.km,
+    return { ok: true, G, load: c.full ? { kg: (G - g0) * kgKm, eur: (G - g0) * kgKm * c.base } : null, stops, minOut: res.last.min[0], minBack: res.last.min[1], min, fuel, toll, total: fuel + toll, km: res.last.km,
       low: Math.min(...path.map(a => a.p)), dest: leave ? leave.prev.km : null, kmOut: leave ? leave.prev.km : res.last.km, kmStay: leave ? leave.km - leave.prev.km : 0, kmBack: leave ? res.last.km - leave.km : 0, eurOut: leave ? credit(leave.prev) + (route.out.tollKm || 0) * c.toll : fuel + toll, eurStay: leave ? credit(leave) - credit(leave.prev) : 0, eurBack: leave ? fuel - credit(leave) + (route.back.tollKm || 0) * c.toll : 0, points: path.map(a => ({ km: a.km, g: a.g, p: a.p })) };
   }
-  return { plan, rejected, range, parseHours, openFor, clock, DEFAULTS };
+  // Sin GNC: gasolineras abiertas al llegar, de la más próxima a la más lejana.
+  // rows = [{ s, km, min }]. left = km de gasolina con los que se llega; por debajo de 0 no se alcanza.
+  function nearestPetrol(rows, liters, t, reserve) {
+    const range = Math.min(TANK_L, Math.max(0, liters)) / TANK_L * GAS_KM;
+    const all = rows.filter(q => q.s.gas > 0 && !q.s.broken).map(q => ({ ...q, left: range - q.km, fill: Math.min(TANK_L, (GAS_KM - range + q.km) * TANK_L / GAS_KM), open: openFor(q.s.hours, t + q.min) })).sort((a, b) => a.km - b.km);
+    const reach = all.filter(q => q.left >= 0), ok = reach.filter(q => q.open);
+    return { range, ok: ok.map(q => ({ ...q, tight: q.left < reserve })), closed: reach.length - ok.length, next: all.find(q => q.open) || null };
+  }
+  return { plan, nearestPetrol, rejected, range, parseHours, openFor, clock, DEFAULTS };
 })();
 
 /* ===== Aplicación: mapa, servicios externos e interfaz ===== */
@@ -275,9 +292,16 @@ function osrm(path) {
   queue = job.catch(() => {}); return job;
 }
 const ll = p => `${p[1].toFixed(6)},${p[0].toFixed(6)}`;
+// El servidor público no siempre indica qué es autovía o peaje: se reconoce también por la matrícula de la vía.
+// Las autovías A tienen una o dos cifras. AP-1, AP-2, AP-4, AP-7 y AP-68 no se cuentan como peaje porque son gratuitas en todo o en parte.
+const FAST = /(^|[;\s])((A|AP|R)-\d{1,2}|M-(30|40|45|50))(?!\d)|autov[ií]a|autopista/i;
+const TOLL = /(^|[;\s])(AP-(6|8|9|15|36|41|46|51|53|61|66|71)|R-[2-5])(?!\d)/i;
 function leg(r) {
   const pts = decode(r.geometry), km = r.distance / 1000, L = { km, min: r.duration / 60, pts, sm: sample(pts, km), st: [], fastKm: 0, tollKm: 0 };
-  for (const l of r.legs) for (const s of l.steps || []) { const c = (s.intersections || []).map(i => i.classes || []), n = c.length || 1; L.fastKm += s.distance / 1000 * c.filter(x => x.includes('motorway')).length / n; L.tollKm += s.distance / 1000 * c.filter(x => x.includes('toll')).length / n; }
+  for (const l of r.legs) for (const s of l.steps || []) {
+    const c = (s.intersections || []).map(i => i.classes || []), k = s.distance / 1000, part = x => c.filter(q => q.includes(x)).length / (c.length || 1), id = `${s.ref || ''};${s.name || ''}`;
+    L.fastKm += k * (FAST.test(id) ? 1 : part('motorway')); L.tollKm += k * (TOLL.test(id) ? 1 : part('toll'));
+  }
   return L;
 }
 async function route(pts, alt, bear) {
@@ -389,7 +413,7 @@ function loadStations() {
 }
 
 /* --- Mapa --- */
-let map = null, gStations, gRoutes, gStops;
+let map = null, gStations, gRoutes, gStops, gSos;
 const pin = (t, cls = '') => L.divIcon({ className: 'pin ' + cls, html: esc(t), iconSize: [30, 30] });
 function initMap() {
   if (!window.L) { $('map').innerHTML = '<p style="padding:20px;color:#10213a">No se ha podido cargar el mapa. El cálculo sigue funcionando.</p>'; return; }
@@ -397,9 +421,9 @@ function initMap() {
   const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
   const ign = L.tileLayer('https://www.ign.es/wmts/ign-base?layer=IGNBaseTodo&style=default&tilematrixset=GoogleMapsCompatible&Service=WMTS&Request=GetTile&Version=1.0.0&Format=image/jpeg&TileMatrix={z}&TileCol={x}&TileRow={y}', { maxZoom: 19, attribution: 'IGN España, rutas de OpenStreetMap' });
   osm.addTo(map); let bad = 0; osm.on('tileerror', () => { if (++bad === 6 && map.hasLayer(osm)) { map.removeLayer(osm); ign.addTo(map); } });
-  gRoutes = L.layerGroup().addTo(map); gStations = L.layerGroup().addTo(map); gStops = L.layerGroup().addTo(map);
+  gRoutes = L.layerGroup().addTo(map); gStations = L.layerGroup().addTo(map); gStops = L.layerGroup().addTo(map); gSos = L.layerGroup().addTo(map);
   L.control.layers({ OpenStreetMap: osm, 'IGN España': ign }, { Gasineras: gStations }).addTo(map); L.control.scale({ imperial: false }).addTo(map);
-  map.on('click', e => { const p = [e.latlng.lat, e.latlng.lng]; S.click = p; L.popup().setLatLng(e.latlng).setContent('<button data-pick="from">Salir de aquí</button><button data-pick="to">Ir aquí</button>').openOn(map); });
+  map.on('click', e => { const p = [e.latlng.lat, e.latlng.lng]; S.click = p; L.popup().setLatLng(e.latlng).setContent('<button data-pick="from">Salir de aquí</button><button data-pick="to">Ir aquí</button><button data-pick="sos">Estoy aquí sin gas</button>').openOn(map); });
   new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 }
 const popup = (s, extra = '') => `<b>${esc(s.name)}</b><br>${esc(s.dir)}<br>${s.gnc > 0 ? `GNC ${nf(s.gnc, 3)} €/kg` : ''}${s.gnc > 0 && s.gas > 0 ? ', ' : ''}${s.gas > 0 ? `gasolina 95 ${nf(s.gas, 3)} €/l` : ''}<br><span class="soft">${s.hoursTxt ? esc(s.hoursTxt) : 'Horario no publicado'}</span>${extra}<br><button data-broken="${esc(s.id)}">${s.broken ? 'Ya funciona' : 'Marcar averiada'}</button><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${s.p}">Google Maps</a>`;
@@ -422,7 +446,7 @@ function drawRoutes(fit) {
 }
 
 /* --- Ajustes --- */
-const FIELDS = ['trip', 'goal', 'days', 'kmDay', 'back', 'use', 'extra', 'g0', 'l0', 'reserve', 'euroMin', 'stopMin', 'base', 'petrol', 'tf', 'toll', 'planB'];
+const FIELDS = ['trip', 'goal', 'days', 'kmDay', 'back', 'use', 'extra', 'g0', 'l0', 'reserve', 'euroMin', 'stopMin', 'base', 'petrol', 'tf', 'toll', 'planB', 'full'];
 function cfg() {
   const c = { ...Engine.DEFAULTS };
   for (const k of FIELDS) { const e = $('c-' + k); if (e.type === 'checkbox') c[k] = e.checked; else if (e.type === 'number') { const v = parseFloat(e.value); if (Number.isFinite(v)) c[k] = Math.min(+e.max, Math.max(+e.min, v)); else if (k === 'days' || k === 'kmDay') c[k] = 0; } else if (e.value) c[k] = e.value; }
@@ -447,8 +471,8 @@ function show() {
   $('routes').innerHTML = S.routes.map((r, i) => { const p = S.plans[i]; return `<button data-r="${i}" aria-pressed="${i === S.sel}"><span>${esc(r.name)}</span><span>${p.ok ? side(p, 'Ida', 'minOut', 0) + (p.dest != null ? '<br>' + side(p, 'Vuelta', 'minBack', 1) : '') : 'No viable'}</span></button>`; }).join('');
   if (P.ok) {
     $('head').innerHTML = P.dest != null ? `Ida ${hm(P.minOut)}<br>Vuelta ${hm(P.minBack)}` : `Ida ${hm(P.minOut)}`;
-    const fk = R.out.fastKm / R.out.km * 100, hw = S.routes.map((r, i) => ({ r, i, f: r.out.fastKm / r.out.km * 100 })).sort((a, b) => b.f - a.f)[0], more = c.goal === 'highway' && hw.f > fk + 3 ? ` ${hw.r.name} tiene más autovía (${nf(hw.f)} %), pero ${S.plans[hw.i].ok ? 'el viaje completo sale peor' : 'no hay repostajes suficientes'}.` : '';
-    const legBox = (t, km, eur, n) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${n == null ? 'sin contar en el tiempo' : word(n)}<br>${nf(eur, 2)} €</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.eurOut, inLeg(0)) + (P.kmStay > 0 ? legBox('En destino', P.kmStay, P.eurStay) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.eurBack, inLeg(1)) : ''); $('sub').textContent = `Los kilómetros incluyen los desvíos para repostar. ${nf(fk)} % de la ida por autovía o autopista. ` + (P.toll > .5 ? `Incluye unos ${nf(P.toll)} € de peaje estimado. ` : '') + `La gasolina no baja de ${nf(P.low)} km de autonomía. Tiempos sin tráfico.` + more;
+    const fk = R.out.fastKm / R.out.km * 100, hw = S.routes.map((r, i) => ({ r, i, f: r.out.fastKm / r.out.km * 100 })).sort((a, b) => b.f - a.f)[0], more = c.goal === 'highway' && hw.f > fk + 3 ? ` ${hw.r.name} tiene más autovía en la ida (${nf(hw.f)} %), pero ${S.plans[hw.i].ok ? 'el viaje completo sale peor' : 'no hay repostajes suficientes'}.` : '';
+    const legBox = (t, km, eur, n, L) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${n == null ? 'sin contar en el tiempo' : word(n)}<br>${nf(eur, 2)} €${L && L.tollKm * c.toll > .5 ? `, con ${nf(L.tollKm * c.toll, 2)} € de peaje estimado` : ''}${L ? `<br>${nf(L.fastKm / L.km * 100)} % por autovía o autopista` : ''}</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.eurOut, inLeg(0), R.out) + (P.kmStay > 0 ? legBox('En destino', P.kmStay, P.eurStay) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.eurBack, inLeg(1), R.back) : ''); $('sub').textContent = (P.load ? `Sales con el GNC lleno, ${nf(P.G)} km` + (P.load.kg > .5 ? `: cargas unos ${nf(P.load.kg, 1)} kg en el origen (${nf(P.load.eur, 2)} €). El importe de cada tramo cuenta solo lo que consumes, no esa carga entera. ` : '. ') : '') + `Los kilómetros incluyen los desvíos para repostar. ` + `La gasolina no baja de ${nf(P.low)} km de autonomía. Tiempos sin tráfico.` + more;
     $('stops').innerHTML = P.stops.map((s, i) => { const title = P.dest != null && (!i || P.stops[i - 1].leg !== s.leg) ? `<li class="sep"><h2>Paradas de ${s.leg ? 'vuelta' : 'ida'}</h2></li>` : '', kmLeg = s.leg ? s.km - P.kmOut - P.kmStay : s.km;
       const f = [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '), a = s.alt;
       const alt = !s.kg ? '' : a ? `<div class="good">Si falla: ${a.next ? `sigue hasta ${esc(a.next.s.name)} (${a.next.kg ? 'GNC' : 'gasolina'}${a.next.leg !== s.leg ? ', a la vuelta' : ''})` : 'llegas sin repostar'}</div>` : '<div class="warn">Si falla: no hay alternativa. Llama antes de salir.</div>';
@@ -517,17 +541,64 @@ async function go() {
   finally { if (me === S.run) $('go').disabled = false; }
 }
 
+/* --- Sin gas: gasolina 95 más próxima --- */
+const sosErr = t => { $('sosMsg').textContent = t; };
+const sosLiters = () => { const v = parseFloat($('sosL').value); return Number.isFinite(v) && v >= 0 && v <= 11 ? v : null; };
+const nowT = () => { const d = new Date(); return (d.getDay() + 6) % 7 * 1440 + d.getHours() * 60 + d.getMinutes(); };
+function sosOpen(on) { $('sos').hidden = !on; $('sosOpen').setAttribute('aria-expanded', on); if (on) $('sos').scrollIntoView({ block: 'start' }); else { S.sosRun = (S.sosRun || 0) + 1; S.sos = null; $('sosList').innerHTML = ''; sosErr(''); $('sosGo').disabled = false; if (gSos) gSos.clearLayers(); } }
+function sosLocate() {
+  if (sosLiters() == null) { sosErr('Indica primero cuántos litros de gasolina quedan, de 0 a 11.'); $('sosL').focus(); return; }
+  const lost = 'No se ha podido leer tu posición. Toca el mapa donde estés y elige «Estoy aquí sin gas».', me = S.sosRun = (S.sosRun || 0) + 1;
+  if (!navigator.geolocation) return sosErr(lost);
+  sosErr('Buscando tu posición…'); $('sosGo').disabled = true;
+  navigator.geolocation.getCurrentPosition(q => { if (me === S.sosRun) sosFind([q.coords.latitude, q.coords.longitude], q.coords.speed > 3 ? q.coords.heading : null); }, () => { if (me === S.sosRun) { $('sosGo').disabled = false; sosErr(lost); } }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 15000 });
+}
+async function sosFind(p, head) {
+  const me = S.sosRun = (S.sosRun || 0) + 1; $('sosGo').disabled = true; S.sos = null; $('sosList').innerHTML = '';
+  try {
+    if (!S.stations.length) { sosErr('Descargando estaciones y precios…'); await loadStations(); if (me !== S.sosRun) return; if (!S.stations.length) return sosErr('Faltan los datos de estaciones. Mira el aviso de abajo.'); }
+    // Primero una estimación inmediata en línea recta; después, la distancia real por carretera
+    const near = S.stations.filter(s => s.gas > 0).map(s => ({ s, d: dist(p, s.p) })).sort((a, b) => a.d - b.d).slice(0, 60);
+    S.sos = { p, state: 'wait', rows: near.map(q => ({ s: q.s, km: q.d * 1.4, min: q.d * 1.4 })) }; sosShow(true);
+    const path = b => `/table/v1/driving/${[p, ...near.map(q => q.s.p)].map(ll).join(';')}?annotations=duration,distance&sources=0&destinations=${near.map((_, i) => i + 1).join(';')}` + (b ? `&bearings=${Math.round(head) % 360},60${';'.repeat(near.length)}` : '');
+    let j;
+    try { j = Number.isFinite(head) ? await osrm(path(true)).catch(() => osrm(path(false))) : await osrm(path(false)); } catch {}
+    if (me !== S.sosRun) return;
+    const rows = j ? near.map((q, i) => ({ s: q.s, km: j.distances[0][i] == null ? NaN : j.distances[0][i] / 1000, min: j.durations[0][i] / 60 })).filter(q => Number.isFinite(q.km)) : [];
+    if (rows.length) S.sos = { p, state: 'road', rows }; else S.sos.state = 'air';
+    sosShow(true);
+  } finally { if (me === S.sosRun) $('sosGo').disabled = false; }
+}
+function sosShow(fit) {
+  const q = S.sos, l = sosLiters(); if (!q) return; if (gSos) gSos.clearLayers();
+  if (l == null) { $('sosList').innerHTML = ''; sosErr('Indica cuántos litros de gasolina quedan, de 0 a 11.'); return; }
+  const c = cfg(), r = Engine.nearestPetrol(q.rows, l, nowT(), c.reserve), list = r.ok.slice(0, 5), about = q.state === 'road' ? '' : 'unos ';
+  const nav = s => `<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.p}&travelmode=driving">Google Maps</a>`;
+  $('sosMsg').innerHTML = `Con ${nf(l, 1)} l puedes recorrer unos ${nf(r.range)} km. ` + (q.state === 'wait' ? 'Distancias aproximadas; midiendo por carretera…' : q.state === 'air' ? '<span class="warn">El servidor de rutas no responde: las distancias son aproximadas.</span>' : 'Distancias por carretera desde tu posición.')
+    + (list.length ? '' : `<br><span class="warn">No hay ninguna gasolinera abierta a tu alcance.</span> ${r.next ? `La más próxima abierta es ${esc(r.next.s.name)}, a ${about}${nf(r.next.km, 1)} km. ` : ''}Mejor detente en un lugar seguro y pide asistencia en carretera.`)
+    + (r.closed ? ` ${r.closed === 1 ? 'Se ha descartado 1 gasolinera cerrada' : `Se han descartado ${r.closed} gasolineras cerradas`} a la hora de llegada.` : '');
+  $('sosList').innerHTML = list.map((n, i) => `<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(n.s.name)}</h3><b>${nf(n.s.gas, 3)} €/l</b></div><div>A ${about}${nf(n.km, 1)} km${q.state === 'road' ? ` y ${nf(Math.max(1, n.min * c.tf))} min` : ''}. ${esc(n.s.dir)}</div><div class="${n.tight ? 'warn' : 'good'}">Llegas con ${nf(n.left)} km de gasolina${n.tight ? ', por debajo de tu reserva' : ''}.</div><div class="soft">Llenar: unos ${nf(n.fill, 1)} l, ${nf(n.fill * n.s.gas, 2)} €.</div>${n.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}<div class="acts">${nav(n.s)}<button type="button" data-broken="${esc(n.s.id)}">Averiada</button></div></div></li>`).join('');
+  if (!map) return;
+  L.marker(q.p, { icon: pin('Tú', 'end') }).addTo(gSos); list.forEach((n, i) => L.marker(n.s.p, { icon: pin(i + 1, 'sos'), zIndexOffset: 900 }).bindPopup(() => popup(n.s)).addTo(gSos));
+  if (fit) map.fitBounds(L.latLngBounds([q.p, ...list.map(n => n.s.p)]), { padding: [36, 36], maxZoom: 15 });
+}
+
 /* --- Eventos --- */
+$('sosOpen').addEventListener('click', () => sosOpen($('sos').hidden));
+$('sosGo').addEventListener('click', sosLocate);
+$('sosL').addEventListener('input', () => sosShow());
 $('form').addEventListener('submit', e => { e.preventDefault(); go(); });
 let tick; $('form').addEventListener('input', e => { if (!e.target.id.startsWith('c-')) return; saveForm(); if (e.target.id === 'c-trip') $('roundBox').hidden = e.target.value !== 'round'; clearTimeout(tick); tick = setTimeout(() => { if (!S.routes.length) return; if (cfg().trip === 'round' && S.routes.some(r => !r.back)) go(); else calc(e.target.id === 'c-goal'); }, 250); });
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
   if (d.r) select(+d.r);
+  else if (d.l) { $('sosL').value = d.l; sosShow(); }
   else if (d.use) { $('c-use').value = d.use; $('c-g0').value = Math.round(Engine.range(cfg())); saveForm(); calc(); }
+  else if (d.pick === 'sos') { map.closePopup(); sosOpen(true); if (sosLiters() == null) { sosErr('Indica cuántos litros de gasolina quedan, de 0 a 11.'); $('sosL').focus(); } sosFind(S.click); }
   else if (d.pick) { const p = S.click; map.closePopup(); setPlace(d.pick, { name: `${p[0].toFixed(4)}, ${p[1].toFixed(4)}`, p }); }
   else if (d.here) navigator.geolocation ? navigator.geolocation.getCurrentPosition(q => setPlace('from', { name: 'Mi posición', p: [q.coords.latitude, q.coords.longitude] }), () => { $('msg').textContent = 'No se ha podido leer tu posición.'; }) : 0;
   else if (b.id === 'swap') { const a = S.from, z = S.to; setPlace('from', z); setPlace('to', a); }
-  else if (d.broken) { const s = S.stations.find(q => q.id === d.broken); if (!s) return; s.broken = !s.broken; if (s.broken) S.broken[s.id] = Date.now(); else delete S.broken[s.id]; store.set('broken', S.broken); if (map) map.closePopup(); if (S.routes.length) calc(); else drawStations(); }
+  else if (d.broken) { const s = S.stations.find(q => q.id === d.broken); if (!s) return; s.broken = !s.broken; if (s.broken) S.broken[s.id] = Date.now(); else delete S.broken[s.id]; store.set('broken', S.broken); if (map) map.closePopup(); sosShow(); if (S.routes.length) calc(); else drawStations(); }
 });
 $('file').addEventListener('change', async e => { try { const d = parseMiteco(JSON.parse(await e.target.files[0].text())); useStations(d); dbSet('miteco', d); $('fileBox').hidden = true; } catch { $('data').textContent = 'Ese archivo no tiene el formato del MITECO.'; } });
 new ResizeObserver(chart).observe($('chart'));
