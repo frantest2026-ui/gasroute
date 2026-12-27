@@ -320,11 +320,11 @@ const RING = /(^|[;\s])(?!N-)[A-Z]{1,2}-[234][01](?!\d)/; // rondas como VA-30, 
 const NAT = /(^|[;\s])N-(\d|[IVX])/i;
 const TOLL = /(^|[;\s])(AP-(6|8|9|15|36|41|46|51|53|61|66|71)|R-[2-5])(?!\d)/i;
 function leg(r) {
-  const pts = decode(r.geometry), km = r.distance / 1000, L = { km, min: r.duration / 60, pts, sm: sample(pts, km), st: [], fastKm: 0, tollKm: 0, natKm: 0, regKm: 0 };
+  const pts = decode(r.geometry), km = r.distance / 1000, L = { km, min: r.duration / 60, pts, sm: sample(pts, km), st: [], fastKm: 0, tollKm: 0, natKm: 0, regKm: 0, fastSeg: [] }; let x = 0;
   for (const l of r.legs) for (const s of l.steps || []) {
     const c = (s.intersections || []).map(i => i.classes || []), k = s.distance / 1000, part = x => c.filter(q => q.includes(x)).length / (c.length || 1), id = `${s.ref || ''};${s.name || ''}`;
     // Muchas autovías autonómicas llevan matrícula de carretera normal: se reconocen por la velocidad
-    const fast = FAST.test(id) || k > 2 && k / (s.duration / 3600) >= (RING.test(s.ref || '') ? 75 : 82) ? 1 : part('motorway'); L.fastKm += k * fast;
+    const fast = FAST.test(id) || k > 2 && k / (s.duration / 3600) >= (RING.test(s.ref || '') ? 75 : 82) ? 1 : part('motorway'); L.fastKm += k * fast; if (fast === 1) L.fastSeg.push([x, x + k]); x += k;
     if (NAT.test(s.ref || '')) L.natKm += k * (1 - fast); else if (s.ref || k > 3) L.regKm += k * (1 - fast);
     L.tollKm += k * (TOLL.test(id) ? 1 : part('toll'));
   }
@@ -548,8 +548,7 @@ function show() {
       const f = [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '), a = s.alt;
       const alt = !s.kg ? '' : a ? `<div class="good">Si falla: ${a.next ? `sigue hasta ${esc(a.next.s.name)} (${a.next.kg ? 'GNC' : 'gasolina'}${a.next.leg !== s.leg ? ', a la vuelta' : ''})` : 'llegas sin repostar'}</div>` : '<div class="warn">Si falla: no hay alternativa. Llama antes de salir.</div>';
       return `${title}<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(s.s.name)}</h3><b>${nf(s.pay, 2)} €</b></div><div>Km ${nf(kmLeg)} de la ${s.leg ? 'vuelta' : 'ida'}, ${when(s.t)}. ${f}.</div><div class="soft">Desvío de ${nf(s.dk)} km y ${nf(s.dm)} min. Llegas con ${nf(s.g)} km de GNC y ${nf(s.p)} km de gasolina.</div>${s.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}${alt}<div class="acts">${map ? `<button type="button" data-see="${i}">Ver desvío</button>` : ''}<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(s.s.id)}">Averiada</button></div></div></li>`; }).join('');
-    const link = (leg, a, b) => { const w = P.stops.filter(s => s.leg === leg).map(s => s.s.p.join()); return `https://www.google.com/maps/dir/?api=1&origin=${a.p}&destination=${b.p}&travelmode=driving` + (w.length ? `&waypoints=${encodeURIComponent(w.slice(0, 9).join('|'))}` : ''); };
-    $('nav').innerHTML = `<button type="button" id="tripGo">Iniciar viaje por tramos</button><a class="btn" target="_blank" rel="noopener" href="${link(0, S.from, S.to)}">Ida en Google Maps</a>` + (R.back && c.trip === 'round' ? `<a class="btn" target="_blank" rel="noopener" href="${link(1, S.to, S.from)}">Vuelta en Google Maps</a>` : '');
+    $('nav').innerHTML = `<button type="button" id="tripGo">Iniciar viaje por tramos</button><a class="btn" target="_blank" rel="noopener" href="${legLink(0, S.from, S.to)}">Ida en Google Maps</a>` + (R.back && c.trip === 'round' ? `<a class="btn" target="_blank" rel="noopener" href="${legLink(1, S.to, S.from)}">Vuelta en Google Maps</a>` : '') + '<p class="soft">Google Maps puede mostrar puntos de paso sin nombre: sirven para que siga esta ruta y no hay que parar en ellos.</p>';
   } else {
     $('head').textContent = 'No hay un plan viable'; $('legs').innerHTML = '';
     $('sub').textContent = `${P.stay ? 'En destino' : P.leg ? 'En la vuelta' : 'En la ida'}, desde el km ${nf(P.x)} hay ${nf(P.gap)} km hasta el siguiente punto y como mucho quedan ${nf(P.far)} km utilizables. ` + (c.planB && Engine.plan(R, c).ok ? 'Sí hay plan si aceptas paradas sin alternativa.' : 'Prueba otra ruta, otra hora de salida o más combustible al salir.');
@@ -749,18 +748,39 @@ function camsOn(L) {
   return S.cams.filter(s => { for (const u of [-.01, 0, .01]) for (const v of [-.01, 0, .01]) for (const i of cells.get(k(s.p[0] + u, s.p[1] + v)) || []) if (segDist(s.p, L.pts[i - 1], L.pts[i]) < .04) return true; return false; });
 }
 
+/* --- Puntos de paso para que Google Maps siga la ruta elegida --- */
+// Entre los km a y b, como mucho dos puntos en mitad de una autovía y lejos de las rutas alternativas
+function passPoints(k, a, b) {
+  const R = S.routes[S.sel], L0 = k ? R.back : R.out, alts = [...new Set(S.base.map(r => k ? r.back : r.out))].filter(q => q && q !== L0), out = [];
+  const can = L0.sm.filter(q => q.x > a + 5 && q.x < b - 5).map(q => { const g = L0.fastSeg.find(([u, v]) => q.x >= u && q.x <= v); return { p: q.p, x: q.x, m: g ? Math.min(q.x - g[0], g[1] - q.x) : 0 }; }).filter((q, i) => q.m >= 2 && i % 4 === 0);
+  for (const q of can) q.far = alts.map(s => nearest(s.sm, q.p).d > 3);
+  let left = alts.map((_, i) => i);
+  while (out.length < 2 && left.length) {
+    const n = q => left.filter(i => q.far[i]).length, top = Math.max(0, ...can.map(n)); if (!top) break;
+    const q = can.filter(q => n(q) === top).reduce((u, v) => v.m > u.m ? v : u); out.push(q); left = left.filter(i => !q.far[i]);
+  }
+  return out.sort((u, v) => u.x - v.x).map(q => q.p.map(v => +v.toFixed(6)));
+}
+const gmaps = (to, via, from) => `https://www.google.com/maps/dir/?api=1${from ? `&origin=${from}` : ''}&destination=${to}&travelmode=driving` + (via.length ? `&waypoints=${encodeURIComponent(via.slice(0, 9).map(p => p.join()).join('|'))}` : '');
+// Toda la ida o toda la vuelta: paradas y puntos de paso en orden, sin superar los 9 que admite Google
+function legLink(k, from, to) {
+  const P = S.plans[S.sel], R = S.routes[S.sel], L0 = k ? R.back : R.out, st = P.stops.filter(s => s.leg === k), via = []; let a = 0, room = Math.max(0, 9 - st.length);
+  for (const s of [...st, null]) { const v = passPoints(k, a, s ? s.x : L0.km).slice(0, room); room -= v.length; via.push(...v); if (s) { via.push(s.s.p); a = s.x; } }
+  return gmaps(to.p, via, from.p);
+}
+
 /* --- Viaje en marcha: un tramo cada vez, hasta la siguiente parada --- */
 // Se guarda en el móvil porque iPhone puede cerrar la página mientras se usa el navegador
 S.trip = store.get('trip', null);
 let watch = null;
 function tripStart() {
   const P = S.plans[S.sel]; if (!P || !P.ok) return;
-  const list = []; let km = 0;
-  const add = (leg, name, p, to, what) => { list.push({ leg, name, p, km: to - km, what }); km = to; };
+  const list = [], R = S.routes[S.sel]; let km = 0, x = 0;
+  const add = (leg, name, p, to, what, x1) => { list.push({ leg, name, p, km: to - km, what, via: passPoints(leg, x, x1) }); km = to; x = x1; };
   for (const leg of P.dest != null ? [0, 1] : [0]) {
-    if (leg) km = P.kmOut + P.kmStay;
-    for (const s of P.stops) if (s.leg === leg) add(leg, s.s.name, s.s.p, s.km, 'Repostas ' + [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '));
-    const e = leg ? S.from : S.to; add(leg, e.name, e.p, leg ? P.km : P.kmOut, leg ? 'Fin del viaje' : 'Destino');
+    x = 0; if (leg) km = P.kmOut + P.kmStay;
+    for (const s of P.stops) if (s.leg === leg) add(leg, s.s.name, s.s.p, s.km, 'Repostas ' + [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '), s.x);
+    const e = leg ? S.from : S.to; add(leg, e.name, e.p, leg ? P.km : P.kmOut, leg ? 'Fin del viaje' : 'Destino', (leg ? R.back : R.out).km);
   }
   S.trip = { list, i: 0 }; tripShow(); tripWatch(); $('trip').scrollIntoView({ behavior: 'smooth' });
 }
@@ -770,8 +790,8 @@ function tripShow(note = '') {
   if (!n) { el.innerHTML = `<h2>Viaje terminado</h2>${note ? `<p class="good">${esc(note)}</p>` : ''}<div class="acts">${back}<button type="button" data-trip="end">Cerrar</button></div>`; return; }
   const same = T.list.filter(q => q.leg === n.leg);
   el.innerHTML = `<h2>${n.leg ? 'Vuelta' : 'Ida'}, tramo ${same.indexOf(n) + 1} de ${same.length}</h2>${note ? `<p class="good">${esc(note)}</p>` : ''}<p class="big">Hasta ${esc(n.name)}</p><p>${nf(n.km)} km. ${esc(n.what)}.</p>
-<div class="acts"><a class="btn go" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${n.p}&navigate=yes">Waze</a><a class="btn go" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${n.p}&travelmode=driving&dir_action=navigate">Google Maps</a></div>
-<p class="soft" style="margin-top:10px">Al llegar, vuelve a GasRoute: reconoce la parada por tu posición y te prepara el tramo siguiente.</p>
+<div class="acts"><a class="btn go" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${n.p}&navigate=yes">Waze</a><a class="btn go" target="_blank" rel="noopener" href="${gmaps(n.p, n.via || [])}&dir_action=navigate">Google Maps</a></div>
+<p class="soft" style="margin-top:10px">Al llegar, vuelve a GasRoute: reconoce la parada por tu posición y te prepara el tramo siguiente.${(n.via || []).length ? ' En Google Maps verás algún punto de paso sin nombre: no hay que parar en él.' : ''}</p>
 <div class="acts">${back}<button type="button" data-trip="1">Ya he llegado</button><button type="button" data-trip="end">Terminar viaje</button></div>`;
 }
 function tripStep(d) { const T = S.trip; if (!T) return; T.i = Math.max(0, Math.min(T.list.length, T.i + d)); T.hold = d < 0; tripShow(); }
@@ -780,6 +800,9 @@ function tripPos(q) {
   const T = S.trip, n = T && T.list[T.i]; if (!n || q.coords.accuracy > 300) return;
   const near = dist([q.coords.latitude, q.coords.longitude], n.p) < (n.what.startsWith('Repostas') ? .3 : 1);
   if (T.hold) { if (!near) { T.hold = false; store.set('trip', T); } return; }
+  // Quita los puntos de paso ya superados, para no volver atrás si se abre Google Maps a mitad del tramo
+  const me = [q.coords.latitude, q.coords.longitude], via = (n.via || []).filter(p => dist(me, p) > 3 && dist(p, n.p) < dist(me, n.p));
+  if (!near && via.length !== (n.via || []).length) { n.via = via; tripShow(); }
   if (near) { T.i++; tripShow(`Has llegado a ${n.name}.`); }
 }
 function tripWatch() {
