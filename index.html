@@ -355,14 +355,15 @@ async function route(pts, alt, bear) {
 const CITY = 'Madrid 40.42 -3.70|Barcelona 41.39 2.17|Valencia 39.47 -0.38|Sevilla 37.39 -5.98|Zaragoza 41.65 -0.88|Málaga 36.72 -4.42|Murcia 37.98 -1.13|Bilbao 43.26 -2.93|Alicante 38.35 -0.48|Córdoba 37.89 -4.78|Valladolid 41.65 -4.73|Vigo 42.23 -8.72|Gijón 43.53 -5.66|A Coruña 43.36 -8.41|Granada 37.18 -3.60|Vitoria 42.85 -2.67|Oviedo 43.36 -5.85|Pamplona 42.81 -1.65|Almería 36.84 -2.46|San Sebastián 43.32 -1.98|Burgos 42.34 -3.70|Santander 43.46 -3.81|Albacete 38.99 -1.86|Logroño 42.47 -2.45|Badajoz 38.88 -6.97|Salamanca 40.97 -5.66|Huelva 37.26 -6.94|Lleida 41.62 0.62|Tarragona 41.12 1.25|León 42.60 -5.57|Cádiz 36.53 -6.29|Jaén 37.77 -3.79|Ourense 42.34 -7.86|Girona 41.98 2.82|Lugo 43.01 -7.56|Cáceres 39.47 -6.37|Guadalajara 40.63 -3.16|Toledo 39.86 -4.02|Pontevedra 42.43 -8.64|Palencia 42.01 -4.53|Ciudad Real 38.99 -3.93|Zamora 41.50 -5.75|Ávila 40.66 -4.70|Cuenca 40.07 -2.13|Huesca 42.14 -0.41|Segovia 40.95 -4.12|Soria 41.76 -2.47|Teruel 40.34 -1.11|Mérida 38.92 -6.34|Ponferrada 42.55 -6.60|Santiago 42.88 -8.54|Torrelavega 43.35 -4.05|Osorno 42.41 -4.36|Benavente 42.00 -5.68|Aranda de Duero 41.67 -3.69|Tudela 42.06 -1.60|Barbastro 42.04 0.13|Manzanares 39.00 -3.37|Bailén 38.10 -3.78|Castellón 39.99 -0.04'.split('|').map(s => { const m = s.match(/^(.*) (\S+) (\S+)$/); return { name: m[1], p: [+m[2], +m[3]] }; });
 // Pasos que se muestran siempre que pillen de camino, aunque no sean la opción con más autovía.
 // Aguilar se sitúa en la N-627, porque la A-67 también pasa junto al pueblo
-const MUST = [{ name: 'Aguilar de Campoo', p: [42.671541, -3.930419] }];
+// Osorno se ancla en Olmillos de Sasamón, junto a la A-231, porque también se llega desde Palencia por la A-67
+const MUST = [{ name: 'Osorno (A-231)', p: [42.394, -4.036] }, { name: 'Aguilar de Campoo', p: [42.671541, -3.930419] }];
 
 function label(routes) {
   const near = routes.map(r => CITY.filter(c => { const n = nearest(r.out.sm, c.p); return n.d < 9 && n.x > 30 && n.x < r.out.km - 20; }));
   routes.forEach((r, i) => {
     const own = near[i].filter(c => routes.length === 1 || !near.every(n => n.includes(c))), pick = (own.length ? own : near[i]).slice(0, 2);
     if (r.via && own.includes(r.via) && !pick.includes(r.via)) pick[pick.length - 1] = r.via;
-    const must = MUST.filter(c => nearest(r.out.sm, c.p).d < 2); if (must.length) pick.splice(1, 9, ...must);
+    const must = MUST.filter(c => nearest(r.out.sm, c.p).d < 2); if (must.length) { const x = nearest(r.out.sm, must[0].p).x, other = c => !must.some(m => m.name.startsWith(c.name)), lead = near[i].filter(c => other(c) && nearest(r.out.sm, c.p).x < x).sort((a, b) => nearest(r.out.sm, b.p).x - nearest(r.out.sm, a.p).x)[0] || pick.find(other); pick.splice(0, 9, ...(lead ? [lead] : []), ...must); }
     pick.sort((a, b) => nearest(r.out.sm, a.p).x - nearest(r.out.sm, b.p).x);
     r.name = pick.length ? 'Por ' + pick.map(c => c.name).join(' y ') : i ? `Alternativa ${i}` : 'Ruta directa';
   });
