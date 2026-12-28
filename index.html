@@ -160,6 +160,7 @@ const Engine = (() => {
   function rejected(n, c) {
     if (n.s.broken) return 'Marcada como averiada';
     if (!(n.s.gnc > 0) && !(n.s.gas > 0)) return 'Sin precio publicado';
+    if (n.bad) return n.bad;
     const dm = n.dm * c.tf;
     if (n.dk > LIMIT_KM) return `Desvío de ${Math.round(n.dk)} km, por encima de ${LIMIT_KM}`;
     if (dm > LIMIT_MIN) return `Desvío de ${Math.round(dm)} min, por encima de ${LIMIT_MIN}`;
@@ -437,15 +438,30 @@ async function findRoutes(from, to, round, step) {
 }
 
 /* --- Desvíos reales por carretera --- */
+// Áreas de servicio de autopista: solo se entra desde su propia calzada, y en España quedan a la derecha.
+// El servidor de rutas a veces las alcanza por caminos traseros que no dan acceso.
+const AREA = /\bAP-?\s?\d+\b|autopista/i, NOAREA = /salida|enlace|junto a/i;
+const isArea = s => AREA.test(s.dir) && !NOAREA.test(s.dir);
+function sideOf(L, p) {
+  const k = Math.cos(p[0] * RAD); let d = 1e9, right = false;
+  for (let i = 1; i < L.pts.length; i++) {
+    const a = L.pts[i - 1], b = L.pts[i]; if (Math.abs(a[0] - p[0]) > .1 && Math.abs(b[0] - p[0]) > .1) continue;
+    if (a[0] === b[0] && a[1] === b[1]) continue;
+    const q = segDist(p, a, b); if (q < d) { d = q; right = (b[1] - a[1]) * k * (p[0] - a[0]) - (b[0] - a[0]) * (p[1] - a[1]) * k < 0; }
+  }
+  return { d, right };
+}
 async function detours(L) {
   if (L.done) return;
   const box = L.sm.reduce((b, q) => [Math.min(b[0], q.p[0]), Math.max(b[1], q.p[0]), Math.min(b[2], q.p[1]), Math.max(b[3], q.p[1])], [90, -90, 180, -180]);
   const cng = [], bins = new Map();
   for (const s of S.stations) {
     if (s.p[0] < box[0] - .25 || s.p[0] > box[1] + .25 || s.p[1] < box[2] - .33 || s.p[1] > box[3] + .33) continue;
-    const n = nearest(L.sm, s.p);
-    if (s.gnc > 0 && n.d <= 25) cng.push({ s, x: n.x, d: n.d, w: n.d > 5 ? 25 : 10 });
-    else if (s.gas > 0 && n.d <= 3) { const k = Math.floor(n.x / 20), v = s.gas + n.d * .03 + (Engine.openFor(s.hours, 0, 0) && s.hours && s.hours[0][1] - s.hours[0][0] >= 10079 ? 0 : .03), o = bins.get(k); if (!o || v < o.v) bins.set(k, { s, x: n.x, d: n.d, v }); }
+    const n = nearest(L.sm, s.p); if (n.d > 25) continue;
+    const area = isArea(s) ? sideOf(L, s.p) : null, bad = !area ? '' : area.d > .3 ? 'Área de servicio de autopista: esta ruta no pasa por su calzada' : area.right ? '' : 'Área de servicio del otro sentido de la autopista';
+    if (bad && !(s.gnc > 0)) continue;
+    if (s.gnc > 0 && n.d <= 25) cng.push({ s, x: n.x, d: n.d, w: n.d > 5 ? 25 : 10, area: !!area, bad });
+    else if (s.gas > 0 && n.d <= 3) { const k = Math.floor(n.x / 20), v = s.gas + n.d * .03 + (Engine.openFor(s.hours, 0, 0) && s.hours && s.hours[0][1] - s.hours[0][0] >= 10079 ? 0 : .03), o = bins.get(k); if (!o || v < o.v) bins.set(k, { s, x: n.x, d: n.d, v, area: !!area }); }
   }
   const list = [...cng.sort((a, b) => a.d - b.d).slice(0, 60), ...bins.values()], st = [];
   for (let i = 0; i < list.length; i += 30) {
@@ -454,9 +470,10 @@ async function detours(L) {
     const t = await osrm(`/table/v1/driving/${[...A.map(q => q.p), ...c.map(q => q.s.p), ...B.map(q => q.p)].map(ll).join(';')}?annotations=duration,distance&sources=${ix(0, 2 * n)}&destinations=${ix(n, 3 * n)}`);
     c.forEach((q, k) => {
       const f = (m, u) => m[k][k] == null || m[n + k][n + k] == null || m[k][n + k] == null ? null : Math.max(0, (m[k][k] + m[n + k][n + k] - m[k][n + k]) / u);
-      const dk = f(t.distances, 1000), dm = f(t.durations, 60); if (dk == null) return;
+      let dk = f(t.distances, 1000), dm = f(t.durations, 60), bad = q.bad || ''; if (q.area) { dk = .5; dm = 2; } else if (dk == null) return;
+      if (!bad && !q.area && dk > 10 && sideOf(L, q.s.p).d < .3) bad = `Está junto a la ruta, pero entrar obliga a un rodeo de ${Math.round(dk)} km`;
       const kmh = t.distances[k][n + k] / 1000 / (t.durations[k][n + k] / 3600);
-      st.push({ s: q.s, x: q.x, w: q.w || 10, dk, dm, fast: kmh >= 85 });
+      st.push({ s: q.s, x: q.x, w: q.w || 10, dk, dm, area: q.area, bad, fast: kmh >= 85 });
     });
   }
   L.st = st; L.done = true;
@@ -565,7 +582,7 @@ function withExtra(list) {
   const norm = t => String(t).normalize('NFD').replace(/[^a-z0-9]/gi, '').toLowerCase(), out = list.map(a => [...a]), cng = out.filter(a => a[7] > 0), used = new Set(), left = [];
   const same = (a, e) => norm(a[1]).includes(norm(e[0])) && norm(a[2]) === norm(e[1]);
   const pairs = EXTRA.flatMap(e => cng.map(a => [dist([a[5], a[6]], [e[3], e[4]]), e, a])).filter(q => q[0] < (same(q[2], q[1]) ? 2 : .6)).sort((x, y) => x[0] - y[0]), done = new Set();
-  for (const [, e, a] of pairs) if (!done.has(e) && !used.has(a)) { done.add(e); used.add(a); }
+  for (const [, e, a] of pairs) if (!done.has(e) && !used.has(a)) { done.add(e); used.add(a); if (isArea({ dir: e[2] })) a[3] = e[2]; }
   for (const e of EXTRA) if (!done.has(e)) left.push(e);
   const ham = cng.filter(a => /^ham\b/i.test(a[1])).map(a => a[7]).sort((a, b) => a - b), est = ham.length ? ham[ham.length >> 1] : 1.854;
   for (const e of left) {
@@ -617,7 +634,7 @@ function drawStations() {
   if (!map) return; gStations.clearLayers();
   const R = S.routes[S.sel], c = cfg();
   for (const s of S.stations) if (s.gnc > 0) {
-    const n = R && [R.out, R.back].flatMap(q => q ? q.st : []).find(n => n.s === s), why = n && Engine.rejected(n, c);
+    const ns = R ? [R.out, R.back].flatMap(q => q ? q.st : []).filter(n => n.s === s) : [], n = ns.find(n => !Engine.rejected(n, c)) || ns[0], why = n && Engine.rejected(n, c);
     L.circleMarker(s.p, { radius: n ? 8 : 6, weight: 2, color: '#fff', fillColor: s.broken ? '#b3201b' : n && !why ? '#1f8fe0' : '#51617a', fillOpacity: 1 })
       .bindPopup(() => popup(s, n ? `<br>${why ? `<span class="warn">Descartada: ${esc(why)}</span>` : `Desvío de ${nf(n.dk)} km y ${nf(n.dm * c.tf)} min`}` : '')).addTo(gStations);
   }
@@ -649,6 +666,7 @@ async function drawDetours() {
   const paint = (parts, dash) => { for (const o of [{ color: '#fff', weight: 9 }, { color: '#c2185b', weight: 5, dashArray: dash }]) for (const q of parts) L.polyline(q, { ...o, interactive: false }).addTo(gDet); };
   for (const s of P.stops) {
     const G = s.leg ? R.back : R.out, k = s.s.id; G.det ||= {};
+    if (!G.det[k] && isArea(s.s)) G.det[k] = [[at(G.sm, s.x).p, s.s.p].slice(1)];
     if (!G.det[k]) try { const [w] = await route([at(G.sm, s.x - (s.w || 10)).p, s.s.p, at(G.sm, s.x + (s.w || 10)).p]); G.det[k] = offRoute(w.pts, G.pts); } catch {}
     if (me !== S.detRun) return;
     if (G.det[k]) paint(G.det[k]); else paint([[at(G.sm, s.x).p, s.s.p]], '4 8');
@@ -671,7 +689,7 @@ function cfg() {
 // Dónde repostar durante la estancia: la gasinera y la gasolinera que mejor salen cerca del destino
 function nearDest() {
   if (!S.to || !S.stations.length) return null;
-  const pickBy = (k, max, w) => S.stations.reduce((a, s) => { if (!(s[k] > 0) || s.broken) return a; const d = dist(s.p, S.to.p) * 1.3; if (d > max) return a; const v = s[k] * w + d * .2; return !a || v < a.v ? { s, d, v } : a; }, null);
+  const pickBy = (k, max, w) => S.stations.reduce((a, s) => { if (!(s[k] > 0) || s.broken || isArea(s)) return a; const d = dist(s.p, S.to.p) * 1.3; if (d > max) return a; const v = s[k] * w + d * .2; return !a || v < a.v ? { s, d, v } : a; }, null);
   return { gnc: pickBy('gnc', 35, 20), gas: pickBy('gas', 15, 8) };
 }
 const saveForm = () => store.set('form', { f: Object.fromEntries(FIELDS.map(k => [k, $('c-' + k).type === 'checkbox' ? $('c-' + k).checked : $('c-' + k).value])), from: S.from, to: S.to });
@@ -729,7 +747,7 @@ function show() {
     $('stops').innerHTML = P.stops.map((s, i) => { const title = (i === firstBack ? fill : '') + (P.dest != null && (!i || P.stops[i - 1].leg !== s.leg) ? `<li class="sep"><h2>Paradas de ${s.leg ? 'vuelta' : 'ida'}</h2></li>` : ''), kmLeg = s.leg ? s.km - P.kmOut - P.kmStay : s.km;
       const f = [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '), a = s.alt;
       const alt = !s.kg ? '' : a ? `<div class="good">Si falla: ${a.next ? `sigue hasta ${esc(a.next.s.name)} (${a.next.kg ? 'GNC' : 'gasolina'}${a.next.inDest ? ', en destino' : a.next.leg !== s.leg ? ', a la vuelta' : ''})` : 'llegas sin repostar'}</div>` : '<div class="warn">Si falla: no hay alternativa. Llama antes de salir.</div>';
-      return `${title}<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(s.s.name)}</h3><b>${nf(s.pay, 2)} €</b></div><div>Km ${nf(kmLeg)} de la ${s.leg ? 'vuelta' : 'ida'}, ${when(s.t)}. ${f}.</div><div class="soft">Desvío de ${nf(s.dk)} km y ${nf(s.dm)} min. Llegas con ${nf(s.g)} km de GNC y ${nf(s.p)} km de gasolina.</div><div class="soft">${s.need ? `Necesaria: faltan ${nf(s.gap)} km hasta ${s.toDest ? 'el destino, donde vuelves a repostar,' : P.stops[i + 1] ? 'la siguiente parada' : 'el final'} y solo podrías hacer ${nf(s.left)} sin tocar la reserva.` : s.kg ? 'No es imprescindible, pero así gastas menos gasolina o llegas con más GNC, o te sale mejor de precio.' : 'No es imprescindible: sale mejor repostar aquí que en otro punto.'}</div>${s.kg && s.dm >= 10 && P.stops.findIndex(t => t.s === s.s) === i ? `<div class="good">${without(R, P, c, s)}</div>` : ''}${s.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}${s.s.src === 'op' ? `<div class="warn">${esc(srcNote(s.s))}</div>` : ''}${alt}<div class="acts">${map ? `<button type="button" data-see="${i}">Ver desvío</button>` : ''}<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(s.s.id)}">Averiada</button></div></div></li>`; }).join('') + (firstBack < 0 ? fill : '');
+      return `${title}<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(s.s.name)}</h3><b>${nf(s.pay, 2)} €</b></div><div>Km ${nf(kmLeg)} de la ${s.leg ? 'vuelta' : 'ida'}, ${when(s.t)}. ${f}.</div><div class="soft">${isArea(s.s) ? `${esc(s.s.dir)}. Entras directamente desde la autopista.` : `Desvío de ${nf(s.dk)} km y ${nf(s.dm)} min.`} Llegas con ${nf(s.g)} km de GNC y ${nf(s.p)} km de gasolina.</div><div class="soft">${s.need ? `Necesaria: faltan ${nf(s.gap)} km hasta ${s.toDest ? 'el destino, donde vuelves a repostar,' : P.stops[i + 1] ? 'la siguiente parada' : 'el final'} y solo podrías hacer ${nf(s.left)} sin tocar la reserva.` : s.kg ? 'No es imprescindible, pero así gastas menos gasolina o llegas con más GNC, o te sale mejor de precio.' : 'No es imprescindible: sale mejor repostar aquí que en otro punto.'}</div>${s.kg && s.dm >= 10 && P.stops.findIndex(t => t.s === s.s) === i ? `<div class="good">${without(R, P, c, s)}</div>` : ''}${s.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}${s.s.src === 'op' ? `<div class="warn">${esc(srcNote(s.s))}</div>` : ''}${alt}<div class="acts">${map ? `<button type="button" data-see="${i}">Ver desvío</button>` : ''}<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(s.s.id)}">Averiada</button></div></div></li>`; }).join('') + (firstBack < 0 ? fill : '');
     $('nav').innerHTML = `<button type="button" id="tripGo">Iniciar viaje por tramos</button><a class="btn" target="_blank" rel="noopener" href="${legLink(0, S.from, S.to)}">Ida en Google Maps</a>` + (R.back && c.trip === 'round' ? `<a class="btn" target="_blank" rel="noopener" href="${legLink(1, S.to, S.from)}">Vuelta en Google Maps</a>` : '') + '<p class="soft">Google Maps puede mostrar puntos de paso sin nombre: sirven para que siga esta ruta y no hay que parar en ellos.</p>';
   } else {
     $('head').textContent = 'No hay un plan viable'; $('legs').innerHTML = '';
@@ -739,7 +757,8 @@ function show() {
   const cng = new Map(); for (const q of [R.out, c.trip === 'round' ? R.back : null]) if (q) for (const n of q.st) if (n.s.gnc > 0) {
     let w = Engine.rejected(n, c);
     if (!w && n.s.hours) { const k = q === R.back ? 1 : 0, t = (k ? (Math.floor(c.t0 / 1440) + c.days) * 1440 + Engine.clock(c.back) : c.t0) + n.x / q.km * (R.traf && R.traf[k] ? R.traf[k].min : q.min * c.tf); if (!Engine.openFor(n.s.hours, t)) w = `Cerrada a la ${k ? 'vuelta' : 'ida'} cuando pasarías, ${when(t)}. Horario: ${n.s.hoursTxt}`; }
-    if (w && !cng.has(n.s)) cng.set(n.s, w);
+    if (w && n.bad && !n.s.broken) w = `${w} (${q === R.back ? 'vuelta' : 'ida'})`;
+    if (w && !cng.has(n.s)) cng.set(n.s, w); else if (w && n.bad && cng.get(n.s) !== w) cng.set(n.s, cng.get(n.s) + '. ' + w);
   }
   $('rej').hidden = !cng.size; $('rejList').innerHTML = [...cng].map(([s, w]) => `<li>${esc(s.name)}: ${esc(w)}${s.broken ? ` <button data-broken="${esc(s.id)}">Ya funciona</button>` : ''}</li>`).join('');
   showTraffic(); chart();
