@@ -88,6 +88,7 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 <label>Valor del tiempo, €/min<input id="c-euroMin" type="number" inputmode="decimal" min="0" max="5" step="0.01" value="0.12"></label>
 <label>Ahorro mínimo para hacer una parada, €<input id="c-stopEur" type="number" inputmode="decimal" min="0" max="50" step="0.5" value="5"></label>
 <label>Evitar desvíos, € por minuto<input id="c-detEur" type="number" inputmode="decimal" min="0" max="5" step="0.1" value="0.5"></label>
+<label>GNC al terminar el viaje, km<input id="c-endG" type="number" inputmode="numeric" min="0" max="300" step="10" value="50"></label>
 <label>GNC en tu base, €/kg<input id="c-base" type="number" inputmode="decimal" min="0" max="10" step="0.01" value="1.10"></label>
 <label>Gasolina en tu base, €/l<input id="c-petrol" type="number" inputmode="decimal" min="0" max="10" step="0.01" value="1.50"></label>
 <label>Peaje estimado, €/km<input id="c-toll" type="number" inputmode="decimal" min="0" max="2" step="0.01" value="0.10"></label>
@@ -128,7 +129,7 @@ const Engine = (() => {
   const TANK_KG = 26, TANK_L = 11, GAS_KM = 100, EPS = 1e-6, WEEK = 10080;
   const LIMIT_KM = 50, LIMIT_MIN = 50; // solo evitan rodeos absurdos: lo que compensa lo decide el cálculo
   const DEFAULTS = { trip: 'round', goal: 'balanced', days: 0, kmDay: 0, t0: 540, back: '10:00', use: 5.2, extra: 0, g0: 500, l0: 11,
-    reserve: 30, euroMin: 0.12, stopMin: 8, stopEur: 5, detEur: 0.5, base: 1.10, petrol: 1.50, tf: 0.87, toll: 0.10, planB: false, full: false };
+    reserve: 30, euroMin: 0.12, stopMin: 8, stopEur: 5, detEur: 0.5, petEur: 0.15, endG: 50, base: 1.10, petrol: 1.50, tf: 0.87, toll: 0.10, planB: false, full: false };
   const clock = s => { const [h, m] = String(s || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
   const range = c => TANK_KG / (c.use * (1 + c.extra / 100)) * 100;
 
@@ -185,13 +186,15 @@ const Engine = (() => {
     const timedAfter = new Array(nodes.length).fill(false);
     for (let i = nodes.length - 2; i >= 0; i--) timedAfter[i] = nodes[i + 1].type !== 'leave' && (!!nodes[i + 1].timed || timedAfter[i + 1]);
 
+    // La gasolina es la reserva: cada km con ella penaliza, y también terminar el viaje con menos GNC del deseado
+    const END_EUR = 15, short = a => c.endG > 0 ? Math.max(0, 1 - a.g / Math.min(c.endG, G)) * END_EUR : 0, final = a => a.score + (c.goal === 'fast' ? 1e-4 : 1) * short(a);
     const credit = a => a.eur + (start.g - a.g) * kgKm * c.base + (start.p - a.p) * lKm * c.petrol;
-    const score = a => { const m = a.min[0] + a.min[1], e = credit(a); return (c.goal === 'fast' ? m + e * 1e-4 : e + m * c.euroMin + a.n * c.stopEur + a.d * c.detEur) + a.n * 1e-6; };
+    const score = a => { const m = a.min[0] + a.min[1], e = credit(a); return (c.goal === 'fast' ? m + e * 1e-4 : e + m * c.euroMin + a.n * c.stopEur + a.d * c.detEur + a.pk * c.petEur) + a.n * 1e-6; };
     function move(a, km, min, leg, ev = null) {
       const g = Math.max(0, a.g - km), rest = km - (a.g - g), p = a.p - rest;
       if (rest > EPS && p < c.reserve - EPS) return null;
       const m = [a.min[0], a.min[1]]; m[leg] += min;
-      return { g, p, eur: a.eur, min: m, t: a.t + min, km: a.km + km, n: a.n, d: a.d, prev: a, ev };
+      return { g, p, eur: a.eur, min: m, t: a.t + min, km: a.km + km, n: a.n, d: a.d, pk: a.pk + rest, prev: a, ev };
     }
     // Conserva solo las situaciones que ninguna otra mejora en coste y combustible
     function prune(list, byTime) {
@@ -217,17 +220,17 @@ const Engine = (() => {
     }
     // Estancia en destino: seguir con lo que queda o repostar cerca. c.near = { gnc, gas }, cada uno { s, d } con d en km por carretera
     function stay(a, ban) {
-      const K = c.days * c.kmDay, out = [], go = (km, g, p, eur, n, fill) => out.push({ g, p, eur, min: [...a.min], t: a.t, km: a.km + km, n: a.n + n, d: a.d, prev: a, ev: 'stay', fill });
+      const K = c.days * c.kmDay, out = [], go = (km, g, p, eur, n, fill, pk) => out.push({ g, p, eur, min: [...a.min], t: a.t, km: a.km + km, n: a.n + n, d: a.d, pk: a.pk + pk, prev: a, ev: 'stay', fill });
       const plain = move(a, K, 0, 1, 'stay'); if (plain) out.push(plain);
       if (!(c.days > 0) || !c.near) return out;
       const use = a.g + Math.max(0, a.p - c.reserve), q = c.near.gnc, w = c.near.gas, ok = v => v && !v.s.broken && v.s !== ban && use >= v.d;
       if (ok(q) && G > 2 * q.d) { // se llena de GNC al llegar si hace falta y, en todo caso, antes de volver
         const km = K + 2 * q.d, gasUsed = Math.max(0, Math.min(q.d - a.g, a.p)), kg = (G - a.g + km - q.d - gasUsed) * kgKm, n = 1 + Math.floor(Math.max(0, K + q.d - a.g) / G);
-        if (kg > 0) go(km, G - q.d, a.p - gasUsed, a.eur + kg * q.s.gnc, n, [{ s: q.s, kg, l: 0, pay: kg * q.s.gnc, n }]);
+        if (kg > 0) go(km, G - q.d, a.p - gasUsed, a.eur + kg * q.s.gnc, n, [{ s: q.s, kg, l: 0, pay: kg * q.s.gnc, n }], gasUsed);
       }
       if (ok(w)) {
         const km = K + 2 * w.d, g = Math.max(0, a.g - km), l = (km - (a.g - g) + GAS_KM - a.p - w.d) * lKm, n = Math.max(1, Math.ceil(l / lKm / (GAS_KM - c.reserve) - EPS));
-        if (l > EPS) go(km, g, GAS_KM - (g > 0 ? 0 : w.d), a.eur + (l + (g > 0 ? w.d : 0) * lKm) * w.s.gas, n, [{ s: w.s, kg: 0, l: l + (g > 0 ? w.d : 0) * lKm, pay: (l + (g > 0 ? w.d : 0) * lKm) * w.s.gas, n }]);
+        if (l > EPS) go(km, g, GAS_KM - (g > 0 ? 0 : w.d), a.eur + (l + (g > 0 ? w.d : 0) * lKm) * w.s.gas, n, [{ s: w.s, kg: 0, l: l + (g > 0 ? w.d : 0) * lKm, pay: (l + (g > 0 ? w.d : 0) * lKm) * w.s.gas, n }], km - (a.g - g));
       }
       return out;
     }
@@ -248,7 +251,7 @@ const Engine = (() => {
           for (const [fg, fp] of [[gn, false], [false, ga], [gn && ga, gn && ga]]) {
             if (!fg && !fp) continue;
             const kg = fg ? (G - at.g) * kgKm : 0, l = fp ? (GAS_KM - at.p) * lKm : 0, pay = kg * s.gnc + l * s.gas, m = [...at.min]; m[n.leg] += c.stopMin;
-            const full = { g: fg ? G : at.g, p: fp ? GAS_KM : at.p, eur: at.eur + pay, min: m, t: at.t + c.stopMin, km: at.km, n: at.n + 1, d: at.d + n.dm, prev: at,
+            const full = { g: fg ? G : at.g, p: fp ? GAS_KM : at.p, eur: at.eur + pay, min: m, t: at.t + c.stopMin, km: at.km, n: at.n + 1, d: at.d + n.dm, pk: at.pk, prev: at,
               ev: { i, s, w: n.w, leg: n.leg, x: n.x, dk: n.dk, dm: n.dm, kg, l, pay, t: at.t, g: at.g, p: at.p, at } };
             const o = move(full, n.dk / 2, n.dm / 2, n.leg); if (o) next.push(o);
           }
@@ -256,9 +259,9 @@ const Engine = (() => {
         if (!next.length) return { ok: false, leg: nodes[i - 1].leg, stay: n.type === 'leave', x: px, gap: n.type === 'leave' ? c.days * c.kmDay : n.x - px, far: Math.max(...layer.map(a => a.g + Math.max(0, a.p - c.reserve))) };
         layer = prune(next, timedAfter[i]);
       }
-      return { ok: true, last: layer.reduce((a, b) => b.score < a.score ? b : a) };
+      return { ok: true, last: layer.reduce((a, b) => final(b) < final(a) ? b : a) };
     }
-    const res = search(0, { ...start, eur: 0, min: [0, 0], t: c.t0, km: 0, n: 0, d: 0, prev: null, ev: null }, false);
+    const res = search(0, { ...start, eur: 0, min: [0, 0], t: c.t0, km: 0, n: 0, d: 0, pk: 0, prev: null, ev: null }, false);
     if (!res.ok) return { ...res, G };
     const path = trail(res.last), stops = path.filter(a => a.ev && a.ev.s).map(a => ({ ...a.ev, km: a.km }));
     for (const s of stops) if (s.kg > 0) s.alt = fallback(s.i, s.at);
@@ -267,7 +270,7 @@ const Engine = (() => {
     stops.forEach((s, i) => { const far = (stops[i + 1] || res.last).km; s.toDest = !!inn && s.km < inn.km && far > inn.prev.km; s.gap = (s.toDest ? inn.prev.km : far) - s.km; s.left = s.g + Math.max(0, s.p - c.reserve); s.need = s.gap > s.left; });
     const toll = legs.reduce((a, L) => a + (L ? (L.tollKm || 0) * c.toll : 0), 0), leave = path.find(a => a.ev === 'stay');
     const min = res.last.min[0] + res.last.min[1], fuel = credit(res.last);
-    return { ok: true, G, load: c.full ? { kg: (G - g0) * kgKm, eur: (G - g0) * kgKm * c.base } : null, stops, minOut: res.last.min[0], minBack: res.last.min[1], min, fuel, toll, total: fuel + toll, km: res.last.km,
+    return { ok: true, G, soft: res.last.pk * c.petEur + short(res.last), endG: res.last.g, load: c.full ? { kg: (G - g0) * kgKm, eur: (G - g0) * kgKm * c.base } : null, stops, minOut: res.last.min[0], minBack: res.last.min[1], min, fuel, toll, total: fuel + toll, km: res.last.km,
       low: Math.min(...path.map(a => a.p)), fill: leave && leave.fill || [], dest: leave ? leave.prev.km : null, kmOut: leave ? leave.prev.km : res.last.km, kmStay: leave ? leave.km - leave.prev.km : 0, kmBack: leave ? res.last.km - leave.km : 0, eurOut: leave ? credit(leave.prev) + (route.out.tollKm || 0) * c.toll : fuel + toll, eurStay: leave ? credit(leave) - credit(leave.prev) : 0, eurBack: leave ? fuel - credit(leave) + (route.back.tollKm || 0) * c.toll : 0, points: path.map(a => ({ km: a.km, g: a.g, p: a.p })) };
   }
   // Sin GNC: gasolineras abiertas al llegar, de la más próxima a la más lejana.
@@ -658,7 +661,7 @@ function seeDetour(i) {
 }
 
 /* --- Ajustes --- */
-const FIELDS = ['trip', 'goal', 'days', 'kmDay', 'back', 'use', 'extra', 'g0', 'l0', 'reserve', 'euroMin', 'stopMin', 'stopEur', 'detEur', 'base', 'petrol', 'tf', 'toll', 'planB', 'full'];
+const FIELDS = ['trip', 'goal', 'days', 'kmDay', 'back', 'use', 'extra', 'g0', 'l0', 'reserve', 'euroMin', 'stopMin', 'stopEur', 'detEur', 'endG', 'base', 'petrol', 'tf', 'toll', 'planB', 'full'];
 function cfg() {
   const c = { ...Engine.DEFAULTS };
   for (const k of FIELDS) { const e = $('c-' + k); if (e.type === 'checkbox') c[k] = e.checked; else if (e.type === 'number') { const v = parseFloat(e.value); if (Number.isFinite(v)) c[k] = Math.min(+e.max, Math.max(+e.min, v)); else if (k === 'days' || k === 'kmDay') c[k] = 0; } else if (e.value) c[k] = e.value; }
@@ -675,7 +678,7 @@ const saveForm = () => store.set('form', { f: Object.fromEntries(FIELDS.map(k =>
 
 /* --- Resultados --- */
 const word = n => n ? `${n} ${n === 1 ? 'parada' : 'paradas'}` : 'sin paradas';
-const rank = (p, c) => c.goal === 'fast' ? p.min : p.total + p.min * c.euroMin + p.stops.length * c.stopEur + p.stops.reduce((a, s) => a + s.dm, 0) * c.detEur;
+const rank = (p, c) => c.goal === 'fast' ? p.min : p.total + p.min * c.euroMin + p.stops.length * c.stopEur + p.stops.reduce((a, s) => a + s.dm, 0) * c.detEur + p.soft;
 // Todas las parejas de ida y vuelta: la mejor ida y la mejor vuelta pueden ir por sitios distintos
 const pair = (i, j) => { const a = S.base[i], b = S.base[j]; return i === j ? a : { name: `Ida ${low(a.name)}, vuelta ${low(b.name)}`, out: a.out, back: b.back, src: [i, j], traf: a.traf && b.traf ? [a.traf[0], b.traf[1]] : null }; };
 const low = t => t[0].toLowerCase() + t.slice(1);
@@ -719,14 +722,14 @@ function show() {
     const twoWay = L => L.natKm + L.regKm, why = [['ida', 'minOut', 'out'], ['vuelta', 'minBack', 'back']].slice(0, P.dest != null ? 2 : 1).map(([t, k, l]) => {
       const f = S.plans.reduce((a, p, i) => p.ok && (a < 0 || p[k] < S.plans[a][k]) ? i : a, -1), dm = P[k] - S.plans[f][k], dk = twoWay(S.routes[f][l]) - twoWay(R[l]);
       return dm >= 1 && dk >= 5 ? ` En la ${t} tarda ${nf(dm)} min más que la ruta más rápida, pero evita ${nf(dk)} km de doble sentido.` : ''; }).join('');
-    const legBox = (t, km, eur, n, L) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${n == null ? 'sin contar en el tiempo' : word(n)}<br>${nf(eur, 2)} €${L && L.tollKm * c.toll > .5 ? `, con ${nf(L.tollKm * c.toll, 2)} € de peaje estimado` : ''}${L ? `<br>${nf(L.fastKm / L.km * 100)} % por autovía o autopista${L.natKm >= 1 ? `<br>${nf(L.natKm)} km por nacional` : ''}${L.regKm >= 1 ? `<br>${nf(L.regKm)} km por regional` : ''}` : ''}</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.eurOut, inLeg(0), R.out) + (P.kmStay > 0 ? legBox('En destino', P.kmStay, P.eurStay, P.fill.length ? P.fill[0].n : null, null) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.eurBack, inLeg(1), R.back) : ''); $('sub').textContent = (P.load ? `Sales con el GNC lleno, ${nf(P.G)} km` + (P.load.kg > .5 ? `: cargas unos ${nf(P.load.kg, 1)} kg en el origen (${nf(P.load.eur, 2)} €). El importe de cada tramo cuenta solo lo que consumes, no esa carga entera. ` : '. ') : '') + `Los kilómetros incluyen los desvíos para repostar${P.stops.length ? ', que en el mapa van en rosa' : ''}. ` + `La gasolina no baja de ${nf(P.low)} km de autonomía. ${R.traf ? 'Tiempos con tráfico.' : 'Tiempos sin tráfico.'}` + why
+    const legBox = (t, km, eur, n, L) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${n == null ? 'sin contar en el tiempo' : word(n)}<br>${nf(eur, 2)} €${L && L.tollKm * c.toll > .5 ? `, con ${nf(L.tollKm * c.toll, 2)} € de peaje estimado` : ''}${L ? `<br>${nf(L.fastKm / L.km * 100)} % por autovía o autopista${L.natKm >= 1 ? `<br>${nf(L.natKm)} km por nacional` : ''}${L.regKm >= 1 ? `<br>${nf(L.regKm)} km por regional` : ''}` : ''}</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.eurOut, inLeg(0), R.out) + (P.kmStay > 0 ? legBox('En destino', P.kmStay, P.eurStay, P.fill.length ? P.fill[0].n : null, null) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.eurBack, inLeg(1), R.back) : ''); $('sub').textContent = (P.load ? `Sales con el GNC lleno, ${nf(P.G)} km` + (P.load.kg > .5 ? `: cargas unos ${nf(P.load.kg, 1)} kg en el origen (${nf(P.load.eur, 2)} €). El importe de cada tramo cuenta solo lo que consumes, no esa carga entera. ` : '. ') : '') + `Los kilómetros incluyen los desvíos para repostar${P.stops.length ? ', que en el mapa van en rosa' : ''}. ` + `La gasolina no baja de ${nf(P.low)} km de autonomía. Terminas el viaje con ${nf(P.endG)} km de GNC. ${R.traf ? 'Tiempos con tráfico.' : 'Tiempos sin tráfico.'}` + why
       + (S.skip && S.skip.names.length ? ` ${S.skip.names.length === 1 ? 'Descartada' : 'Descartadas'} por puerto de montaña: ${S.skip.names.map(low).join('; ')}.` : '')
       + (hard(R.out) || P.dest != null && hard(R.back) ? ' Esta ruta pasa por una carretera de montaña: no se ha encontrado un camino más cómodo.' : '');
     const fill = P.fill.map(f => `<li class="sep"><h2>En destino</h2></li><li><span class="no">D</span><div><div class="row"><h3>${esc(f.s.name)}</h3><b>${nf(f.pay, 2)} €</b></div><div>${f.kg ? `${nf(f.kg, 1)} kg de GNC` : `${nf(f.l, 1)} l de gasolina`} durante la estancia${f.n > 1 ? `, en ${f.n} veces` : ''}.</div><div class="soft">Llena el depósito justo antes de volver: el plan de vuelta cuenta con ello.</div>${f.s.hoursTxt ? `<div class="soft">${esc(f.s.hoursTxt)}</div>` : '<div class="warn">Horario no publicado: compruébalo.</div>'}${f.s.src === 'op' ? `<div class="warn">${esc(srcNote(f.s))}</div>` : ''}<div class="acts"><a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${f.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${f.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(f.s.id)}">Averiada</button></div></div></li>`).join(''), firstBack = P.stops.findIndex(s => s.leg);
     $('stops').innerHTML = P.stops.map((s, i) => { const title = (i === firstBack ? fill : '') + (P.dest != null && (!i || P.stops[i - 1].leg !== s.leg) ? `<li class="sep"><h2>Paradas de ${s.leg ? 'vuelta' : 'ida'}</h2></li>` : ''), kmLeg = s.leg ? s.km - P.kmOut - P.kmStay : s.km;
       const f = [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '), a = s.alt;
       const alt = !s.kg ? '' : a ? `<div class="good">Si falla: ${a.next ? `sigue hasta ${esc(a.next.s.name)} (${a.next.kg ? 'GNC' : 'gasolina'}${a.next.inDest ? ', en destino' : a.next.leg !== s.leg ? ', a la vuelta' : ''})` : 'llegas sin repostar'}</div>` : '<div class="warn">Si falla: no hay alternativa. Llama antes de salir.</div>';
-      return `${title}<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(s.s.name)}</h3><b>${nf(s.pay, 2)} €</b></div><div>Km ${nf(kmLeg)} de la ${s.leg ? 'vuelta' : 'ida'}, ${when(s.t)}. ${f}.</div><div class="soft">Desvío de ${nf(s.dk)} km y ${nf(s.dm)} min. Llegas con ${nf(s.g)} km de GNC y ${nf(s.p)} km de gasolina.</div><div class="soft">${s.need ? `Necesaria: faltan ${nf(s.gap)} km hasta ${s.toDest ? 'el destino, donde vuelves a repostar,' : P.stops[i + 1] ? 'la siguiente parada' : 'el final'} y solo podrías hacer ${nf(s.left)} sin tocar la reserva.` : 'No es imprescindible: sale mejor repostar aquí que en otro punto.'}</div>${s.kg && s.dm >= 10 && P.stops.findIndex(t => t.s === s.s) === i ? `<div class="good">${without(R, P, c, s)}</div>` : ''}${s.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}${s.s.src === 'op' ? `<div class="warn">${esc(srcNote(s.s))}</div>` : ''}${alt}<div class="acts">${map ? `<button type="button" data-see="${i}">Ver desvío</button>` : ''}<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(s.s.id)}">Averiada</button></div></div></li>`; }).join('') + (firstBack < 0 ? fill : '');
+      return `${title}<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(s.s.name)}</h3><b>${nf(s.pay, 2)} €</b></div><div>Km ${nf(kmLeg)} de la ${s.leg ? 'vuelta' : 'ida'}, ${when(s.t)}. ${f}.</div><div class="soft">Desvío de ${nf(s.dk)} km y ${nf(s.dm)} min. Llegas con ${nf(s.g)} km de GNC y ${nf(s.p)} km de gasolina.</div><div class="soft">${s.need ? `Necesaria: faltan ${nf(s.gap)} km hasta ${s.toDest ? 'el destino, donde vuelves a repostar,' : P.stops[i + 1] ? 'la siguiente parada' : 'el final'} y solo podrías hacer ${nf(s.left)} sin tocar la reserva.` : s.kg ? 'No es imprescindible, pero así gastas menos gasolina o llegas con más GNC, o te sale mejor de precio.' : 'No es imprescindible: sale mejor repostar aquí que en otro punto.'}</div>${s.kg && s.dm >= 10 && P.stops.findIndex(t => t.s === s.s) === i ? `<div class="good">${without(R, P, c, s)}</div>` : ''}${s.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}${s.s.src === 'op' ? `<div class="warn">${esc(srcNote(s.s))}</div>` : ''}${alt}<div class="acts">${map ? `<button type="button" data-see="${i}">Ver desvío</button>` : ''}<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(s.s.id)}">Averiada</button></div></div></li>`; }).join('') + (firstBack < 0 ? fill : '');
     $('nav').innerHTML = `<button type="button" id="tripGo">Iniciar viaje por tramos</button><a class="btn" target="_blank" rel="noopener" href="${legLink(0, S.from, S.to)}">Ida en Google Maps</a>` + (R.back && c.trip === 'round' ? `<a class="btn" target="_blank" rel="noopener" href="${legLink(1, S.to, S.from)}">Vuelta en Google Maps</a>` : '') + '<p class="soft">Google Maps puede mostrar puntos de paso sin nombre: sirven para que siga esta ruta y no hay que parar en ellos.</p>';
   } else {
     $('head').textContent = 'No hay un plan viable'; $('legs').innerHTML = '';
