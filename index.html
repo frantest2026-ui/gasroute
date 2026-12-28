@@ -4,6 +4,7 @@
 <title>GasRoute</title>
 <meta name="description" content="Planifica viajes en coche con GNC y gasolina: ruta, repostajes, coste y plan B.">
 <meta name="theme-color" content="#0a4da3"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="GasRoute">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icons/icon-180.png"><meta name="mobile-web-app-capable" content="yes">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a4da3'/%3E%3Cpath d='M9 24V8h9v16zM18 13h4v8' fill='none' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
@@ -51,6 +52,7 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 .top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}#sosOpen{background:var(--yel);border-color:var(--yel);color:#10213a}
+#offline{padding-top:12px;padding-bottom:12px;background:var(--yel);color:#10213a;font-weight:600}#install ol{margin:0;padding-left:20px}
 #trip{border-bottom:6px solid var(--yel)}#trip .big{font-size:24px;font-weight:800;line-height:1.2}#trip .go{flex:1;min-height:56px;background:var(--sign);border-color:var(--sign);color:#fff;font-size:18px}
 #sos{border-bottom:1px solid var(--line)}#sosGo{width:100%;margin-top:12px;background:var(--sign);border-color:var(--sign);color:#fff}#sosMsg{margin-top:10px}
 #stops,#sosList{list-style:none;margin:16px 0 0;padding:0}#sosList li{display:grid;grid-template-columns:40px 1fr;gap:12px;padding:14px 0;border-top:1px solid var(--line)}.pin.sos{background:#b3201b}
@@ -58,6 +60,7 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 #legs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:12px}#legs div{border-top:3px solid var(--sign);padding-top:8px}#legs b,#legs strong,#legs span{display:block}#legs strong{font-size:24px;line-height:1.2}#legs span{font-size:14px;color:var(--soft)}#stops li.sep{display:block;padding:18px 0 0;border:0}#stops li.sep h2{margin:0 0 10px;font-size:20px}</style></head><body>
 <div id="map" aria-label="Mapa de la ruta"></div>
 <main id="panel">
+<p id="offline" class="band" role="status" hidden>Sin conexión. Puedes ver la última copia de precios y buscar gasolina 95 con distancias aproximadas. Las rutas, el mapa y el tráfico necesitan cobertura.</p>
 <section id="trip" class="band" hidden aria-live="polite"></section>
 <form id="form" autocomplete="off">
 <div class="band hero"><div class="top"><h1>GasRoute</h1><button type="button" id="sosOpen" aria-expanded="false" aria-controls="sos">Me he quedado sin gas</button></div>
@@ -97,7 +100,10 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 <div class="acts"><button type="button" id="ttTest">Comprobar clave</button><button type="button" id="ttSee">Ver clave</button></div>
 <p id="ttMsg" role="status" style="margin-top:8px"></p>
 <p class="soft" style="margin-top:8px">Se guarda solo en este dispositivo y se envía únicamente a TomTom. Puedes crearla gratis y sin tarjeta en <a href="https://developer.tomtom.com" target="_blank" rel="noopener">developer.tomtom.com</a>. Los radares no la necesitan.</p>
-</details></div>
+</details>
+<details id="install" hidden><summary>Instalar en el iPhone</summary>
+<ol><li>Abre esta página en Safari.</li><li>Toca Compartir, el cuadrado con la flecha hacia arriba.</li><li>Elige «Añadir a pantalla de inicio» y confirma.</li><li>Abre GasRoute desde el icono una vez con cobertura.</li></ol>
+<p class="soft" style="margin-top:8px">La app guarda sus datos aparte de Safari: tendrás que volver a pegar la clave de TomTom y revisar los ajustes del coche.</p></details></div>
 </form>
 <section id="sos" class="band" hidden><h2>Gasolina 95 más próxima</h2>
 <label for="sosL">Gasolina que queda en el depósito, litros<input id="sosL" type="number" inputmode="decimal" min="0" max="11" step="0.1" placeholder="De 0 a 11"></label>
@@ -586,6 +592,8 @@ function loadStations() {
   })().finally(() => { loading = null; });
 }
 
+const staleData = () => S.stations.length > 0 && Date.now() - S.dataAt > 6 * 36e5;
+
 /* --- Mapa --- */
 let map = null, gStations, gRoutes, gDet, gTraf, gCam, gStops, gSos;
 const pin = (t, cls = '') => L.divIcon({ className: 'pin ' + cls, html: esc(t), iconSize: [30, 30] });
@@ -772,6 +780,7 @@ async function go() {
   saveForm(); $('go').disabled = true;
   try {
     if (!S.stations.length) { step('Descargando estaciones y precios'); await loadStations(); if (!S.stations.length) throw new Error('Faltan los datos de estaciones. Mira el aviso de abajo.'); }
+    if (staleData()) { step('Actualizando precios'); await Promise.race([loadStations(), sleep(8000)]); }
     const round = cfg().trip === 'round', R = await findRoutes(S.from.p, S.to.p, round, step), legs = [...new Set(R.flatMap(r => [r.out, r.back]).filter(Boolean))];
     for (let i = 0; i < legs.length; i++) { step(`Midiendo desvíos, ${i + 1} de ${legs.length}`); await detours(legs[i]); }
     if (me !== S.run) return;
@@ -1034,6 +1043,13 @@ for (const k of ['from', 'to']) $(k).value = S[k] ? S[k].name : '';
 const t = new Date(Date.now() + 864e5), z = n => String(n).padStart(2, '0'); $('c-out').value = `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}T09:00`;
 $('roundBox').hidden = $('c-trip').value !== 'round';
 initMap(); drawRoutes(true); loadStations(); tripShow(); tripWatch();
+
+/* --- App instalada --- */
+$('install').hidden = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const net = () => { $('offline').hidden = navigator.onLine !== false; }; net(); addEventListener('online', net); addEventListener('offline', net);
+let sw = null; if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(q => { sw = q; }, () => {});
+// La app puede quedar abierta días en segundo plano: al volver se buscan versión y precios nuevos
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') return; if (sw) sw.update().catch(() => {}); if (staleData() && !S.routes.length) loadStations(); });
 }
 
 </script></body></html>
