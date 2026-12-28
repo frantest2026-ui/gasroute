@@ -829,6 +829,13 @@ function sosLocate() {
   sosErr('Buscando tu posición…'); $('sosGo').disabled = true;
   navigator.geolocation.getCurrentPosition(q => { if (me === S.sosRun) sosFind([q.coords.latitude, q.coords.longitude], q.coords.speed > 3 ? q.coords.heading : null); }, () => { if (me === S.sosRun) { $('sosGo').disabled = false; sosErr(lost); } }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 15000 });
 }
+// Área de autopista: se llega bien si la ruta entra directamente desde la autopista, en el sentido de la marcha.
+// Si termina con más de 1,2 km por otras vías, es un acceso trasero que no sirve.
+async function areaRoute(p, head, s) {
+  const j = await osrm(`/route/v1/driving/${ll(p)};${ll(s.p)}?overview=false&steps=true&bearings=${Math.round(head) % 360},60;${Math.round(bearing(p, s.p)) % 360},45`), r = j.routes[0], st = r.legs[0].steps;
+  let k = st.length - 1, tail = 0; while (k >= 0 && !/(^|[;\s])(A|AP|R)-?\s?\d{1,2}(?!\d)/.test(st[k].ref || '')) tail += st[k--].distance;
+  return k >= 0 && tail <= 1200 ? { km: r.distance / 1000, min: r.duration / 60 } : null;
+}
 async function sosFind(p, head) {
   const me = S.sosRun = (S.sosRun || 0) + 1; $('sosGo').disabled = true; S.sos = null; $('sosList').innerHTML = '';
   try {
@@ -841,19 +848,25 @@ async function sosFind(p, head) {
     try { j = Number.isFinite(head) ? await osrm(path(true)).catch(() => osrm(path(false))) : await osrm(path(false)); } catch {}
     if (me !== S.sosRun) return;
     const rows = j ? near.map((q, i) => ({ s: q.s, km: j.distances[0][i] == null ? NaN : j.distances[0][i] / 1000, min: j.durations[0][i] / 60 })).filter(q => Number.isFinite(q.km)) : [];
-    if (rows.length) S.sos = { p, state: 'road', rows }; else S.sos.state = 'air';
+    let wrong = 0;
+    if (rows.length && Number.isFinite(head)) {
+      const max = (sosLiters() ?? 11) / 11 * 100, todo = rows.filter(q => isArea(q.s) && dist(p, q.s.p) <= max).sort((a, b) => dist(p, a.s.p) - dist(p, b.s.p)).slice(0, 4);
+      for (const q of todo) { try { const a = await areaRoute(p, head, q.s); if (a) Object.assign(q, a, { side: true }); else { q.km = NaN; wrong++; } } catch {} if (me !== S.sosRun) return; }
+    }
+    if (rows.length) S.sos = { p, state: 'road', rows: rows.filter(q => Number.isFinite(q.km)), wrong }; else S.sos.state = 'air';
     sosShow(true);
   } finally { if (me === S.sosRun) $('sosGo').disabled = false; }
 }
 function sosShow(fit) {
   const q = S.sos, l = sosLiters(); if (!q) return; if (gSos) gSos.clearLayers();
   if (l == null) { $('sosList').innerHTML = ''; sosErr('Indica cuántos litros de gasolina quedan, de 0 a 11.'); return; }
-  const c = cfg(), r = Engine.nearestPetrol(q.rows, l, nowT(), c.reserve), list = r.ok.slice(0, 5), about = q.state === 'road' ? '' : 'unos ';
+  const c = cfg(), r = Engine.nearestPetrol(q.rows, l, nowT(), c.reserve), sure = n => !isArea(n.s) || n.side, list = [...r.ok.filter(sure), ...r.ok.filter(n => !sure(n))].slice(0, 5), about = q.state === 'road' ? '' : 'unos ';
   const nav = s => `<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.p}&travelmode=driving">Google Maps</a>`;
   $('sosMsg').innerHTML = `Con ${nf(l, 1)} l puedes recorrer unos ${nf(r.range)} km. ` + (q.state === 'wait' ? 'Distancias aproximadas; midiendo por carretera…' : q.state === 'air' ? '<span class="warn">El servidor de rutas no responde: las distancias son aproximadas.</span>' : 'Distancias por carretera desde tu posición.')
     + (list.length ? '' : `<br><span class="warn">No hay ninguna gasolinera abierta a tu alcance.</span> ${r.next ? `La más próxima abierta es ${esc(r.next.s.name)}, a ${about}${nf(r.next.km, 1)} km. ` : ''}Mejor detente en un lugar seguro y pide asistencia en carretera.`)
-    + (r.closed ? ` ${r.closed === 1 ? 'Se ha descartado 1 gasolinera cerrada' : `Se han descartado ${r.closed} gasolineras cerradas`} a la hora de llegada.` : '');
-  $('sosList').innerHTML = list.map((n, i) => `<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(n.s.name)}</h3><b>${nf(n.s.gas, 3)} €/l</b></div><div>A ${about}${nf(n.km, 1)} km${q.state === 'road' ? ` y ${nf(Math.max(1, n.min * c.tf))} min` : ''}. ${esc(n.s.dir)}</div><div class="${n.tight ? 'warn' : 'good'}">Llegas con ${nf(n.left)} km de gasolina${n.tight ? ', por debajo de tu reserva' : ''}.</div><div class="soft">Llenar: unos ${nf(n.fill, 1)} l, ${nf(n.fill * n.s.gas, 2)} €.</div>${n.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}<div class="acts">${nav(n.s)}<button type="button" data-broken="${esc(n.s.id)}">Averiada</button></div></div></li>`).join('');
+    + (r.closed ? ` ${r.closed === 1 ? 'Se ha descartado 1 gasolinera cerrada' : `Se han descartado ${r.closed} gasolineras cerradas`} a la hora de llegada.` : '')
+    + (q.wrong ? ` ${q.wrong === 1 ? 'Se ha descartado 1 área' : `Se han descartado ${q.wrong} áreas`} de autopista a las que no se entra desde tu sentido.` : '');
+  $('sosList').innerHTML = list.map((n, i) => `<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(n.s.name)}</h3><b>${nf(n.s.gas, 3)} €/l</b></div><div>A ${about}${nf(n.km, 1)} km${q.state === 'road' ? ` y ${nf(Math.max(1, n.min * c.tf))} min` : ''}. ${esc(n.s.dir)}</div><div class="${n.tight ? 'warn' : 'good'}">Llegas con ${nf(n.left)} km de gasolina${n.tight ? ', por debajo de tu reserva' : ''}.</div><div class="soft">Llenar: unos ${nf(n.fill, 1)} l, ${nf(n.fill * n.s.gas, 2)} €.</div>${n.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}${sure(n) ? '' : '<div class="warn">Área de autopista: solo puedes entrar si circulas por su mismo sentido. Compruébalo en el mapa.</div>'}<div class="acts">${nav(n.s)}<button type="button" data-broken="${esc(n.s.id)}">Averiada</button></div></div></li>`).join('');
   if (!map) return;
   L.marker(q.p, { icon: pin('Tú', 'end') }).addTo(gSos); list.forEach((n, i) => L.marker(n.s.p, { icon: pin(i + 1, 'sos'), zIndexOffset: 900 }).bindPopup(() => popup(n.s)).addTo(gSos));
   if (fit) map.fitBounds(L.latLngBounds([q.p, ...list.map(n => n.s.p)]), { padding: [36, 36], maxZoom: 15 });
