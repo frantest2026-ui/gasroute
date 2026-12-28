@@ -469,11 +469,109 @@ function parseMiteco(j) {
   if (!list.length) throw new Error('vacío');
   return { at: Date.now(), date: String(j.Fecha || ''), list };
 }
+// Gasineras según los propios operadores: PDF de HAM (noviembre de 2026) y buscador de Naturgy (28 de diciembre de 2026).
+// [marca, municipio, dirección, latitud, longitud, €/kg o 0 si no lo publica]. Completan los datos oficiales, no los sustituyen.
+const EXTRA = [
+  ["HAM","La Roda","Pol. Ind. Salvador, Av. Primera, 17",39.191553,-2.142888,0],
+  ["HAM","Alicante","AP-7 PK. 613,2, dirección norte",38.792348,0.062556,0],
+  ["HAM","Noreña","Matadero Central de Asturias, Avenida Oviedo",43.389087,-5.720353,0],
+  ["HAM","Mérida","Autovía A5, Km 341",38.93765,-6.36155,0],
+  ["HAM","Abrera","Carrer Treball 1",41.515131,1.897537,0],
+  ["HAM","Barcelona Port","Carrer Y 29",41.328044,2.14244,0],
+  ["HAM","Cornellà de Llobregat","Carrer Albert Einstein",41.3481,2.081747,0],
+  ["HAM","Igualada","Avenida Europa 26",41.595786,1.631759,0],
+  ["HAM","Sant Sadurní d'Anoia","Pol.Ind. Can Ferrer, Carrer de França 1",41.435501,1.778164,0],
+  ["HAM","Terrassa","Carretera de Montcada, 670",41.557,2.03529,0],
+  ["HAM","Zierbena","Refradigas Kalea 3",43.350339,-3.073128,0],
+  ["HAM","Rubena","Carretera Madrid-Irun N-1, kilometro 247",42.376714,-3.590862,0],
+  ["HAM","Borriana","AP-7, km 445, área La Plana Norte",39.865092,-0.120701,0],
+  ["HAM","Vila-real","Carretera Villarreal Onda km3",39.948981,-0.166054,0],
+  ["HAM","Santa Cruz de Mudela","Polígono Campo de Aviación, A4, Km 213",38.663265,-3.456911,0],
+  ["HAM","La Jonquera","Crta. N-II Km 774, 17700 La Jonquera",42.41008,2.87627,0],
+  ["HAM","La Jonquera","AP-7, Km 7",42.405995,2.874812,0],
+  ["HAM","Chauchina","A-92, Salida 225, Km. 25",37.195984,-3.802733,0],
+  ["HAM","Torremocha del Campo","N-II, Km. 117",40.972439,-2.615861,0],
+  ["HAM","Irún","Antxot-Xipi Kalea 4",43.339113,-1.764255,0],
+  ["HAM","Candasnos","AP-2, Km 86, dirección Zaragoza-Lleida",41.518423,0.042048,0],
+  ["HAM","Torre-serona","A2, Km 463",41.664936,0.627896,0],
+  ["HAM","San Sebastián de los Reyes","Vía de Servicio A-1, Km 26, Dirección Burgos",40.608479,-3.578889,0],
+  ["HAM","Torrejón de Ardoz","Avenida Ronda Sur 4, junto a la M-206",40.440356,-3.488479,0],
+  ["HAM","Tres Cantos","M-607, salida 19",40.562687,-3.71053,0],
+  ["HAM","Valdemoro","Calle Narciso Monturiol, 24",40.167407,-3.665635,0],
+  ["HAM","Villadangos del Páramo","Polígono Industrial de Villadangos, calle 3",42.538508,-5.742781,0],
+  ["HAM","Salamanca","Calle Puerto de Gotemburgo 1342A",40.959397,-5.727135,0],
+  ["HAM","Dos Hermanas","Polígono Industrial La Isla, Calle Río Viejo 8",37.291965,-5.987138,0],
+  ["HAM","L'Hospitalet de l'Infant","AP-7, Km 283, dirección Castellón",40.986347,0.893679,0],
+  ["HAM","L'Aldea","AP-7, Km 317, dirección norte",40.764336,0.628943,0],
+  ["HAM","Tarragona","C/ Sofre 3 Polígono Industrial Riu Clar",41.138515,1.221901,0],
+  ["HAM","Loriguilla","Avinguda dels Fusters, 42",39.481247,-0.566403,0],
+  ["HAM","Benavente","Cañada Berciana 9A",41.998699,-5.658452,0],
+  ["HAM","Alfajarín","Polígono El Saco, N-II",41.604601,-0.689909,0],
+  ["Naturgy","Guadalajara","C/ Guadalajara-Jalisco, 9",40.655932,-3.185264,2.181],
+  ["Naturgy","Valencia","C/ dels Gremis, 18",39.457894,-0.409275,1.999],
+  ["Naturgy","Madrid","Av. Eje Central, 7",40.363861,-3.65621,2.149],
+  ["Naturgy","Ciudad Real","La Solana, s/n. Esquina c/ Villarrubia de los Ojos",38.974894,-3.931135,2.181],
+  ["Naturgy","Madrid","C/ Rivas, 14",40.398158,-3.588751,2.181],
+  ["Naturgy","Santa Perpétua de Mogoda","Carretera B-142, km 0,5",41.538819,2.164108,1.999],
+  ["Naturgy","Madrid","C/ Fuembellida, 3",40.449051,-3.573144,2.149],
+  ["Naturgy","Cartagena","Avenida Pedro Sánchez Meca, s/n",37.596263,-0.966139,2.181],
+  ["Naturgy","Valencia","Av. de Ausias March, 44 (E. S. SUR)",39.452647,-0.373286,2.159],
+  ["Naturgy","Guarromán","CR N-IV, km 280,5",38.19311,-3.672246,2.059],
+  ["Naturgy","Sevilla","Av. de Andalucía, 11",37.387156,-5.945842,2.181],
+  ["Naturgy","Riba-Roja de Túria","C/ dels Pedrapiquers, 2",39.475594,-0.5482,1.999],
+  ["Serparla","Parla","Calle Pinto",40.24032,-3.753548,2.149],
+  ["Naturgy","Albacete","C/ Autovía esq. Av. 6º",39.02959,-1.88807,2.059],
+  ["Naturgy","Madrid","C/ Piñuecar, 53",40.336032,-3.717845,2.181],
+  ["Naturgy","Madrid","C/ Rafael Boti, 5",40.463819,-3.804863,2.181],
+  ["Naturgy","Alovera","A-2, km 47,5 (Salida 48)",40.595006,-3.225521,1.999],
+  ["Naturgy","Molina de Segura","C/ Aldebarán, 30",38.087595,-1.219311,2.059],
+  ["Naturgy","Nanclares de la Oca","Calle A-1, km 342",42.824035,-2.772653,1.999],
+  ["Naturgy","Antequera","Calle Cataluña 2",37.038011,-4.522688,2.059],
+  ["Naturgy","Sarrià de Ter","Ctra. N-II, Km. 719.4",42.009684,2.817548,2.181],
+  ["Naturgy","Córdoba","Cl. Artesanos, 7 A",37.904505,-4.75926,2.181],
+  ["El Cisne (Zaragoza)","Zaragoza","Autovía A-2, km 309 (dirección Madrid)",41.625351,-1.010082,2.259],
+  ["Naturgy","Seseña","Autovía A-4, km 36,5",40.105001,-3.645878,1.999],
+  ["Naturgy","Jerez de la Frontera","Ctra. A-381, km 11,500",36.56967,-6.02461,2.059],
+  ["Naturgy","Toledo","C. Río Jarama, 60",39.868997,-3.960577,2.159],
+  ["Naturgy","Viladecans","Av. Progrés. 4E",41.31818,2.035808,2.048],
+  ["EMT Sanchinarro","Madrid","Av. Francisco Pi y Margall, 5",40.485188,-3.645499,2.149],
+  ["Naturgy","Barcelona","C/ Fra Juníper Serra, 75",41.433336,2.202953,2.159],
+  ["Naturgy","L'Hospitalet de Llobregat","C/ Botánica, 114",41.349092,2.12465,2.117],
+  ["Naturgy","Salt","Disseminat el Sitjar, 1",41.965727,2.787986,2.181],
+  ["Naturgy","Carbajosa de la Sagrada","C/ Vertical Tercera . 6",40.937472,-5.65471,1.999],
+  ["Naturgy","Barcelona","Calle Doctor Aiguader 44",41.383561,2.189785,2.159],
+  ["Naturgy","Alcorcón","C/ Ebanistas, 2.",40.341893,-3.805716,2.149],
+  ["Naturgy","Santiago de Compostela","Vía de la Cierva, s/n.",42.918015,-8.526777,2.159],
+  ["Naturgy","Mataró","Ctra. Barcelona, 50",41.527027,2.430978,2.159],
+  ["Naturgy","Motilla del Palancar","N-320, km 71",39.55351,-1.902823,2.059],
+  ["Naturgy","Murcia","Ctra. RM-611 (Av. de la Paloma, Era Alta)",37.962623,-1.169881,2.181],
+  ["Naturgy","Fuenlabrada","Av. de La Cantueña, 8",40.27193,-3.76378,2.149],
+  ["Naturgy","Granada","Av. Andalucía, s/n",37.197529,-3.641212,2.181],
+  ["Naturgy","Sant Joan de Vilatorrada","Ctra. C-55, km 39 (E.S. Winpetrol)",41.769836,1.788667,1.999],
+  ["Los Ángeles Gas (Santiago)","Santiago de Compostela","Rua do Pais Vasco, 57",42.909972,-8.493194,2.059],
+  ["Primer Truck àrea -vic","Vic","C/ Susqueda, 14-20",41.954308,2.27779,1.889]
+];
+function withExtra(list) {
+  const norm = t => String(t).normalize('NFD').replace(/[^a-z0-9]/gi, '').toLowerCase(), out = list.map(a => [...a]), cng = out.filter(a => a[7] > 0), used = new Set(), left = [];
+  const same = (a, e) => norm(a[1]).includes(norm(e[0])) && norm(a[2]) === norm(e[1]);
+  const pairs = EXTRA.flatMap(e => cng.map(a => [dist([a[5], a[6]], [e[3], e[4]]), e, a])).filter(q => q[0] < (same(q[2], q[1]) ? 2 : .6)).sort((x, y) => x[0] - y[0]), done = new Set();
+  for (const [, e, a] of pairs) if (!done.has(e) && !used.has(a)) { done.add(e); used.add(a); }
+  for (const e of EXTRA) if (!done.has(e)) left.push(e);
+  const ham = cng.filter(a => /^ham\b/i.test(a[1])).map(a => a[7]).sort((a, b) => a - b), est = ham.length ? ham[ham.length >> 1] : 1.854;
+  for (const e of left) {
+    // La misma gasinera con la posición equivocada en los datos oficiales: solo si no hay duda de cuál es
+    const m = cng.filter(a => !used.has(a) && same(a, e)), n = left.filter(q => q[0] === e[0] && norm(q[1]) === norm(e[1]));
+    if (m.length === 1 && n.length === 1) { used.add(m[0]); m[0][5] = e[3]; m[0][6] = e[4]; m[0][9] = 'pos'; }
+    else out.push([`op-${e[3]},${e[4]}`, e[0], e[1], e[2], e[0] === 'HAM' ? 'L-D: 24H' : '', e[3], e[4], e[5] || est, 0, 'op']);
+  }
+  return out;
+}
+const srcNote = s => s.src === 'op' ? `No figura en los precios oficiales. Dato de ${s.name.startsWith('HAM') ? 'HAM' : 'Naturgy'}, con precio orientativo: llama antes de ir.` : s.src === 'pos' ? 'Posición corregida con el listado del operador.' : '';
 function useStations(d) {
-  S.stations = d.list.map(a => ({ id: a[0], name: `${a[1]}, ${a[2]}`, dir: a[3], hoursTxt: a[4], hours: Engine.parseHours(a[4]), p: [a[5], a[6]], gnc: a[7], gas: a[8], broken: !!S.broken[a[0]] }));
+  S.stations = withExtra(d.list).map(a => ({ id: a[0], name: `${a[1]}, ${a[2]}`, dir: a[3], hoursTxt: a[4], hours: Engine.parseHours(a[4]), p: [a[5], a[6]], gnc: a[7], gas: a[8], src: a[9] || '', broken: !!S.broken[a[0]] }));
   S.date = d.date; S.dataAt = d.at; for (const r of S.routes) for (const L of [r.out, r.back]) if (L) L.done = false;
   const old = Date.now() - d.at > 864e5;
-  $('data').innerHTML = `${nf(S.stations.filter(s => s.gnc > 0).length)} gasineras y ${nf(S.stations.filter(s => s.gas > 0).length)} gasolineras. Precios del MITECO${d.date ? ` (${esc(d.date)})` : ''}.` + (old ? ' <b>Copia de hace más de un día.</b>' : '');
+  $('data').innerHTML = `${nf(S.stations.filter(s => s.gnc > 0).length)} gasineras y ${nf(S.stations.filter(s => s.gas > 0).length)} gasolineras. Precios del MITECO${d.date ? ` (${esc(d.date)})` : ''}.${(n => n ? ` ${n} gasineras añadidas de los listados de HAM y Naturgy.` : '')(S.stations.filter(s => s.src === 'op').length)}` + (old ? ' <b>Copia de hace más de un día.</b>' : '');
   drawStations();
 }
 let loading = null;
@@ -502,7 +600,7 @@ function initMap() {
   map.on('click', e => { const p = [e.latlng.lat, e.latlng.lng]; S.click = p; L.popup().setLatLng(e.latlng).setContent('<button data-pick="from">Salir de aquí</button><button data-pick="to">Ir aquí</button><button data-pick="sos">Estoy aquí sin gas</button>').openOn(map); });
   new ResizeObserver(() => map.invalidateSize()).observe($('map'));
 }
-const popup = (s, extra = '') => `<b>${esc(s.name)}</b><br>${esc(s.dir)}<br>${s.gnc > 0 ? `GNC ${nf(s.gnc, 3)} €/kg` : ''}${s.gnc > 0 && s.gas > 0 ? ', ' : ''}${s.gas > 0 ? `gasolina 95 ${nf(s.gas, 3)} €/l` : ''}<br><span class="soft">${s.hoursTxt ? esc(s.hoursTxt) : 'Horario no publicado'}</span>${extra}<br><button data-broken="${esc(s.id)}">${s.broken ? 'Ya funciona' : 'Marcar averiada'}</button><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${s.p}">Google Maps</a>`;
+const popup = (s, extra = '') => `<b>${esc(s.name)}</b><br>${esc(s.dir)}<br>${s.gnc > 0 ? `GNC ${nf(s.gnc, 3)} €/kg` : ''}${s.gnc > 0 && s.gas > 0 ? ', ' : ''}${s.gas > 0 ? `gasolina 95 ${nf(s.gas, 3)} €/l` : ''}<br><span class="soft">${s.hoursTxt ? esc(s.hoursTxt) : 'Horario no publicado'}</span>${s.src ? `<br><b>${esc(srcNote(s))}</b>` : ''}${extra}<br><button data-broken="${esc(s.id)}">${s.broken ? 'Ya funciona' : 'Marcar averiada'}</button><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${s.p}">Google Maps</a>`;
 function drawStations() {
   if (!map) return; gStations.clearLayers();
   const R = S.routes[S.sel], c = cfg();
@@ -610,11 +708,11 @@ function show() {
     const legBox = (t, km, eur, n, L) => `<div><b>${t}</b><strong>${nf(km)} km</strong><span>${n == null ? 'sin contar en el tiempo' : word(n)}<br>${nf(eur, 2)} €${L && L.tollKm * c.toll > .5 ? `, con ${nf(L.tollKm * c.toll, 2)} € de peaje estimado` : ''}${L ? `<br>${nf(L.fastKm / L.km * 100)} % por autovía o autopista${L.natKm >= 1 ? `<br>${nf(L.natKm)} km por nacional` : ''}${L.regKm >= 1 ? `<br>${nf(L.regKm)} km por regional` : ''}` : ''}</span></div>`, inLeg = k => P.stops.filter(s => s.leg === k).length; $('legs').innerHTML = legBox('Ida', P.kmOut, P.eurOut, inLeg(0), R.out) + (P.kmStay > 0 ? legBox('En destino', P.kmStay, P.eurStay, P.fill.length ? P.fill[0].n : null, null) : '') + (P.dest != null ? legBox('Vuelta', P.kmBack, P.eurBack, inLeg(1), R.back) : ''); $('sub').textContent = (P.load ? `Sales con el GNC lleno, ${nf(P.G)} km` + (P.load.kg > .5 ? `: cargas unos ${nf(P.load.kg, 1)} kg en el origen (${nf(P.load.eur, 2)} €). El importe de cada tramo cuenta solo lo que consumes, no esa carga entera. ` : '. ') : '') + `Los kilómetros incluyen los desvíos para repostar${P.stops.length ? ', que en el mapa van en rosa' : ''}. ` + `La gasolina no baja de ${nf(P.low)} km de autonomía. ${R.traf ? 'Tiempos con tráfico.' : 'Tiempos sin tráfico.'}` + why
       + (S.skip && S.skip.names.length ? ` ${S.skip.names.length === 1 ? 'Descartada' : 'Descartadas'} por puerto de montaña: ${S.skip.names.map(low).join('; ')}.` : '')
       + (hard(R.out) || P.dest != null && hard(R.back) ? ' Esta ruta pasa por una carretera de montaña: no se ha encontrado un camino más cómodo.' : '');
-    const fill = P.fill.map(f => `<li class="sep"><h2>En destino</h2></li><li><span class="no">D</span><div><div class="row"><h3>${esc(f.s.name)}</h3><b>${nf(f.pay, 2)} €</b></div><div>${f.kg ? `${nf(f.kg, 1)} kg de GNC` : `${nf(f.l, 1)} l de gasolina`} durante la estancia${f.n > 1 ? `, en ${f.n} veces` : ''}.</div><div class="soft">Llena el depósito justo antes de volver: el plan de vuelta cuenta con ello.</div>${f.s.hoursTxt ? `<div class="soft">${esc(f.s.hoursTxt)}</div>` : '<div class="warn">Horario no publicado: compruébalo.</div>'}<div class="acts"><a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${f.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${f.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(f.s.id)}">Averiada</button></div></div></li>`).join(''), firstBack = P.stops.findIndex(s => s.leg);
+    const fill = P.fill.map(f => `<li class="sep"><h2>En destino</h2></li><li><span class="no">D</span><div><div class="row"><h3>${esc(f.s.name)}</h3><b>${nf(f.pay, 2)} €</b></div><div>${f.kg ? `${nf(f.kg, 1)} kg de GNC` : `${nf(f.l, 1)} l de gasolina`} durante la estancia${f.n > 1 ? `, en ${f.n} veces` : ''}.</div><div class="soft">Llena el depósito justo antes de volver: el plan de vuelta cuenta con ello.</div>${f.s.hoursTxt ? `<div class="soft">${esc(f.s.hoursTxt)}</div>` : '<div class="warn">Horario no publicado: compruébalo.</div>'}${f.s.src === 'op' ? `<div class="warn">${esc(srcNote(f.s))}</div>` : ''}<div class="acts"><a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${f.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${f.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(f.s.id)}">Averiada</button></div></div></li>`).join(''), firstBack = P.stops.findIndex(s => s.leg);
     $('stops').innerHTML = P.stops.map((s, i) => { const title = (i === firstBack ? fill : '') + (P.dest != null && (!i || P.stops[i - 1].leg !== s.leg) ? `<li class="sep"><h2>Paradas de ${s.leg ? 'vuelta' : 'ida'}</h2></li>` : ''), kmLeg = s.leg ? s.km - P.kmOut - P.kmStay : s.km;
       const f = [s.kg ? `${nf(s.kg, 1)} kg de GNC` : '', s.l ? `${nf(s.l, 1)} l de gasolina` : ''].filter(Boolean).join(' y '), a = s.alt;
       const alt = !s.kg ? '' : a ? `<div class="good">Si falla: ${a.next ? `sigue hasta ${esc(a.next.s.name)} (${a.next.kg ? 'GNC' : 'gasolina'}${a.next.inDest ? ', en destino' : a.next.leg !== s.leg ? ', a la vuelta' : ''})` : 'llegas sin repostar'}</div>` : '<div class="warn">Si falla: no hay alternativa. Llama antes de salir.</div>';
-      return `${title}<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(s.s.name)}</h3><b>${nf(s.pay, 2)} €</b></div><div>Km ${nf(kmLeg)} de la ${s.leg ? 'vuelta' : 'ida'}, ${when(s.t)}. ${f}.</div><div class="soft">Desvío de ${nf(s.dk)} km y ${nf(s.dm)} min. Llegas con ${nf(s.g)} km de GNC y ${nf(s.p)} km de gasolina.</div><div class="soft">${s.need ? `Necesaria: faltan ${nf(s.gap)} km hasta ${s.toDest ? 'el destino, donde vuelves a repostar,' : P.stops[i + 1] ? 'la siguiente parada' : 'el final'} y solo podrías hacer ${nf(s.left)} sin tocar la reserva.` : 'No es imprescindible: sale mejor repostar aquí que en otro punto.'}</div>${s.kg && s.dm >= 15 && P.stops.findIndex(t => t.s === s.s) === i ? `<div class="good">${without(R, P, c, s)}</div>` : ''}${s.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}${alt}<div class="acts">${map ? `<button type="button" data-see="${i}">Ver desvío</button>` : ''}<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(s.s.id)}">Averiada</button></div></div></li>`; }).join('') + (firstBack < 0 ? fill : '');
+      return `${title}<li><span class="no">${i + 1}</span><div><div class="row"><h3>${esc(s.s.name)}</h3><b>${nf(s.pay, 2)} €</b></div><div>Km ${nf(kmLeg)} de la ${s.leg ? 'vuelta' : 'ida'}, ${when(s.t)}. ${f}.</div><div class="soft">Desvío de ${nf(s.dk)} km y ${nf(s.dm)} min. Llegas con ${nf(s.g)} km de GNC y ${nf(s.p)} km de gasolina.</div><div class="soft">${s.need ? `Necesaria: faltan ${nf(s.gap)} km hasta ${s.toDest ? 'el destino, donde vuelves a repostar,' : P.stops[i + 1] ? 'la siguiente parada' : 'el final'} y solo podrías hacer ${nf(s.left)} sin tocar la reserva.` : 'No es imprescindible: sale mejor repostar aquí que en otro punto.'}</div>${s.kg && s.dm >= 15 && P.stops.findIndex(t => t.s === s.s) === i ? `<div class="good">${without(R, P, c, s)}</div>` : ''}${s.s.hours ? '' : '<div class="warn">Horario no publicado: compruébalo.</div>'}${s.s.src === 'op' ? `<div class="warn">${esc(srcNote(s.s))}</div>` : ''}${alt}<div class="acts">${map ? `<button type="button" data-see="${i}">Ver desvío</button>` : ''}<a class="btn" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${s.s.p}&navigate=yes">Waze</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${s.s.p}&travelmode=driving">Google Maps</a><button data-broken="${esc(s.s.id)}">Averiada</button></div></div></li>`; }).join('') + (firstBack < 0 ? fill : '');
     $('nav').innerHTML = `<button type="button" id="tripGo">Iniciar viaje por tramos</button><a class="btn" target="_blank" rel="noopener" href="${legLink(0, S.from, S.to)}">Ida en Google Maps</a>` + (R.back && c.trip === 'round' ? `<a class="btn" target="_blank" rel="noopener" href="${legLink(1, S.to, S.from)}">Vuelta en Google Maps</a>` : '') + '<p class="soft">Google Maps puede mostrar puntos de paso sin nombre: sirven para que siga esta ruta y no hay que parar en ellos.</p>';
   } else {
     $('head').textContent = 'No hay un plan viable'; $('legs').innerHTML = '';
