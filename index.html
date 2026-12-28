@@ -688,10 +688,15 @@ function best(c) {
   }));
   const k = Engine.choose(list, c.goal); return k == null ? null : list[k].r;
 }
+// Rutas que merece la pena enseñar: fuera las que tardan más de 30 min más en los dos sentidos sin ahorrar doble sentido
+function useful(c) {
+  const two = q => [q.out, c.trip === 'round' ? q.back : null].reduce((a, L) => a + (L ? L.natKm + L.regKm : 0), 0), P = S.base.map(q => Engine.plan(q, c, { needB: c.planB }));
+  return S.base.filter((q, i) => !S.base.some((w, j) => i !== j && P[j].ok && two(w) <= two(q) + 20 && (!P[i].ok || P[i].minOut > P[j].minOut + 30 && (P[i].dest == null || P[i].minBack > P[j].minBack + 30))));
+}
 function calc(pick, fit) {
   const c = cfg(); if (!S.routes.length) return; let mix = S.routes.find(r => r.src);
-  if (pick) { const r = best(c); mix = r && r.src ? r : null; S.routes = mix ? [mix, ...S.base] : [...S.base]; S.sel = Math.max(0, S.routes.indexOf(r)); }
-  else if (mix) { const r = S.routes[S.sel]; mix = c.trip === 'round' ? pair(...mix.src) : null; S.routes = mix ? [mix, ...S.base] : [...S.base]; S.sel = r.src ? mix ? 0 : S.routes.indexOf(S.base[r.src[0]]) : S.routes.indexOf(r); }
+  if (pick) { const r = best(c); mix = r && r.src ? r : null; const l = useful(c); if (r && !mix && !l.includes(r)) l.unshift(r); S.routes = mix ? [mix, ...l] : l; S.sel = Math.max(0, S.routes.indexOf(r)); }
+  else if (mix) { const r = S.routes[S.sel]; mix = c.trip === 'round' ? pair(...mix.src) : null; S.routes = [...(mix ? [mix] : []), ...S.routes.filter(q => !q.src)]; S.sel = Math.max(0, r.src ? mix ? 0 : S.routes.indexOf(S.base[r.src[0]]) : S.routes.indexOf(r)); }
   S.plans = S.routes.map(r => Engine.plan(r, c, { needB: c.planB }));
   show(); drawRoutes(fit); drawStations();
 }
