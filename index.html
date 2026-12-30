@@ -12,7 +12,7 @@
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0a1526);--ink:light-dark(#10213a,#eaf1fb);--soft:light-dark(#51617a,#a5b5cc);--line:light-dark(#cfd8e6,#2b3d58);--field:light-dark(#fff,#13233b);--link:light-dark(#0a4da3,#8fc0ff);--sign:light-dark(#0a4da3,#0b3a7a);--yel:#ffd23f;--bad:light-dark(#b3201b,#ff9a90);--ok:light-dark(#176b3a,#7fd9a2)}
 *{box-sizing:border-box;min-width:0}
-html,body{margin:0;height:100%}
+html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,"Segoe UI",system-ui,sans-serif;-webkit-text-size-adjust:100%}
 h1,h2,h3,p{margin:0}h1{font-size:28px;font-weight:800;line-height:1.05}h2{font-size:22px;line-height:1.2;margin-bottom:10px}h3{font-size:18px}
 button,input,select{font:inherit;font-size:16px;color:inherit}
@@ -905,7 +905,7 @@ function viaEdit(e) {
   const v = S.vias[e.dataset.v], k = e.dataset.k;
   if (k === 'leg') { v.leg = +e.value; viaForm(); return dropRoutes(); }
   if (k === 'back') { if (e.value) v.back = e.value; }
-  else { const had = v.days > 0, x = Math.round(parseFloat(e.value)); v[k] = Number.isFinite(x) ? Math.min(VIA[k][1], Math.max(0, x)) : 0; if (k === 'days' && had !== v.days > 0 && e.value !== '') { viaForm(); const q = document.querySelector(`[data-v="${S.vias.indexOf(v)}"][data-k=days]`); q.focus(); } }
+  else { const had = v.days > 0, x = Math.round(parseFloat(e.value)); v[k] = Number.isFinite(x) ? Math.min(VIA[k][1], Math.max(0, x)) : 0; if (k === 'days' && had !== v.days > 0 && e.value !== '') { viaForm(); const q = document.querySelector(`[data-v="${S.vias.indexOf(v)}"][data-k=days]`); q.focus({ preventScroll: true }); } }
   saveForm(); recalc();
 }
 
@@ -927,7 +927,7 @@ async function go() {
     for (let i = 0; i < legs.length; i++) { step(`Midiendo desvíos, ${i + 1} de ${legs.length}`); await detours(legs[i]); }
     for (const L of whole) await detours(L);
     if (me !== S.run) return;
-    S.base = R; S.skip = R.skip; S.routes = R; S.touched = false; msg(''); calc(true, true); refreshTraffic(); loadCams(); if (innerWidth < 860) $('res').scrollIntoView({ behavior: 'smooth' });
+    S.base = R; S.skip = R.skip; S.routes = R; S.touched = false; msg(''); calc(true, true); refreshTraffic(); loadCams(); if (innerWidth < 860 && !typing()) $('res').scrollIntoView({ behavior: 'smooth' });
   } catch (e) { if (me === S.run) msg(e && e.message ? e.message : 'No se ha podido calcular. Prueba de nuevo.'); }
   finally { if (me === S.run) $('go').disabled = false; }
 }
@@ -1181,6 +1181,19 @@ function tripWatch() {
 }
 document.addEventListener('visibilitychange', tripWatch);
 
+/* --- Teclado del móvil: el campo en el que se escribe queda siempre a la vista --- */
+const typing = () => { const e = document.activeElement; return e && e.matches('input:not([type=checkbox]):not([type=file]):not([type=time]):not([type^=datetime])') ? e : null; };
+function keepSeen() {
+  const e = typing(); if (!e || innerWidth >= 860) return;
+  const v = window.visualViewport, top = v ? v.offsetTop : 0, h = v ? v.height : innerHeight, q = e.getBoundingClientRect();
+  if (v && v.scale > 1.05) return; // con la página ampliada a mano no se toca
+  if (q.top < top + 30 || q.bottom > top + h - 40) scrollBy(0, q.top - top - h * .3);
+}
+let seenT; const seeSoon = ms => { clearTimeout(seenT); seenT = setTimeout(keepSeen, ms); };
+document.addEventListener('focusin', () => { if (typing()) { seeSoon(120); setTimeout(keepSeen, 450); } });
+document.addEventListener('input', () => seeSoon(0));
+if (window.visualViewport) visualViewport.addEventListener('resize', () => seeSoon(80));
+
 /* --- Eventos --- */
 $('sosOpen').addEventListener('click', () => sosOpen($('sos').hidden));
 $('sosGo').addEventListener('click', sosLocate);
@@ -1195,14 +1208,14 @@ document.addEventListener('click', e => {
   else if (b.id === 'ttGo') refreshTraffic();
   else if (b.id === 'ttTest') testKey();
   else if (b.id === 'ttSee') b.textContent = $('ttKey').classList.toggle('see') ? 'Ocultar clave' : 'Ver clave';
-  else if (b.id === 'ttAdd') { $('ttBox').open = true; $('ttKey').scrollIntoView({ block: 'center' }); $('ttKey').focus(); }
+  else if (b.id === 'ttAdd') { $('ttBox').open = true; $('ttKey').scrollIntoView({ block: 'center' }); $('ttKey').focus({ preventScroll: true }); }
   else if (b.id === 'tripGo') tripStart();
   else if (d.trip) { if (d.trip === 'end') { S.trip = null; tripShow(); } else tripStep(+d.trip); tripWatch(); }
   else if (d.l) { $('sosL').value = d.l; sosShow(); }
   else if (d.use) { $('c-use').value = d.use; $('c-g0').value = Math.round(Engine.range(cfg())); saveForm(); calc(); }
   else if (d.pick === 'sos') { map.closePopup(); sosOpen(true); if (sosLiters() == null) { sosErr('Indica cuántos litros de gasolina quedan, de 0 a 11.'); $('sosL').focus(); } sosFind(S.click); }
   else if (d.via) { const i = +d.n, v = S.vias[i]; if (d.via === 'del') S.vias.splice(i, 1); else { const j = S.vias.findLastIndex((q, n) => n < i && q.leg === v.leg); [S.vias[i], S.vias[j]] = [S.vias[j], S.vias[i]]; } viaForm(); dropRoutes(); }
-  else if (b.id === 'viaAdd') { S.vias.push(newVia(0)); viaForm(); dropRoutes(); $('via' + (S.vias.length - 1)).focus(); }
+  else if (b.id === 'viaAdd') { S.vias.push(newVia(0)); viaForm(); dropRoutes(); $('via' + (S.vias.length - 1)).focus({ preventScroll: true }); }
   else if (d.pick === 'via') { const p = S.click, pl = { name: `${p[0].toFixed(4)}, ${p[1].toFixed(4)}`, p }, v = S.vias.find(q => !q.p && !q.name.trim()); map.closePopup(); if (v) Object.assign(v, pl); else if (S.vias.length < 8) S.vias.push(newVia(0, pl)); viaForm(); dropRoutes(); }
   else if (d.pick) { const p = S.click; map.closePopup(); setPlace(d.pick, { name: `${p[0].toFixed(4)}, ${p[1].toFixed(4)}`, p }); }
   else if (d.here) navigator.geolocation ? navigator.geolocation.getCurrentPosition(q => setPlace('from', { name: 'Mi posición', p: [q.coords.latitude, q.coords.longitude] }), () => { $('msg').textContent = 'No se ha podido leer tu posición.'; }) : 0;
